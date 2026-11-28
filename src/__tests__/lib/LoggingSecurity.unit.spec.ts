@@ -1,15 +1,22 @@
 import fs from 'node:fs'
+import { performance } from 'node:perf_hooks'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import safeStringify, {
 	CamundaSupportLogger,
 	errorForLogging,
+	sanitizeSensitiveString,
 } from '../../lib/CamundaSupportLogger'
 import { CamundaPlatform8Configuration } from '../../lib/Configuration'
 import { gotBeforeErrorHook } from '../../lib/GotErrors'
 import { beforeCallHook, supportLogger } from '../../lib/GotHooks'
 import { NormalizedOptions, RequestError } from '../../lib/HttpClient'
+
+// Linear sanitizing of these inputs takes a few milliseconds; quadratic
+// backtracking takes seconds, so a generous budget is free of timing noise.
+const ADVERSARIAL_INPUT_LENGTH = 256_000
+const SANITIZE_BUDGET_MS = 500
 
 afterEach(() => {
 	vi.restoreAllMocks()
@@ -298,6 +305,33 @@ describe('CamundaSupportLogger redaction', () => {
 		expect(sanitized).not.toContain('embedded-secret')
 	})
 
+	it('redacts complete namespaced cookie assignments', () => {
+		const output = sanitizeSensitiveString(
+			'CAMUNDA__COOKIE=session=first-cookie-secret; refresh=second-cookie-secret\n' +
+				'service-cookie: session=third-cookie-secret; custom=fourth-cookie-secret\n' +
+				'service_-_cookie=session=fifth-cookie-secret; arbitrary=sixth-cookie-secret\n' +
+				'service-cookie=; empty=seventh-cookie-secret\n' +
+				'service_cookie: "session=eighth-cookie-secret;\n' +
+				'refresh=ninth-cookie-secret"\n' +
+				'safe_setting=visible'
+		)
+
+		for (const secret of [
+			'first-cookie-secret',
+			'second-cookie-secret',
+			'third-cookie-secret',
+			'fourth-cookie-secret',
+			'fifth-cookie-secret',
+			'sixth-cookie-secret',
+			'seventh-cookie-secret',
+			'eighth-cookie-secret',
+			'ninth-cookie-secret',
+		]) {
+			expect(output).not.toContain(secret)
+		}
+		expect(output).toContain('safe_setting=visible')
+	})
+
 	it('redacts quoted header values and API keys without redacting prose', () => {
 		const output = safeStringify({
 			message:
@@ -305,7 +339,8 @@ describe('CamundaSupportLogger redaction', () => {
 				"{'authorization': 'single-quoted-token'} " +
 				'{"client_secret":"before\\"escaped-secret"} ' +
 				'x-api-key: header-api-key api_key=query-api-key ' +
-				'client_assertion=signed-assertion',
+				'client_assertion=signed-assertion ' +
+				'bearer token-value basic credentials',
 			apiKey: 'structured-api-key',
 			prose: 'Using basic authentication; refresh: 30s',
 		})
@@ -319,10 +354,64 @@ describe('CamundaSupportLogger redaction', () => {
 			'query-api-key',
 			'signed-assertion',
 			'structured-api-key',
+			'token-value',
+			'credentials',
 		]) {
 			expect(output).not.toContain(secret)
 		}
 		expect(output).toContain('Using basic authentication; refresh: 30s')
+	})
+
+	it('redacts credentials from dotted JSON keys', () => {
+		const output = sanitizeSensitiveString(
+			'{"oauth.client_secret":"echoed-client-secret",' +
+				'"db.password":"echoed-password",' +
+				'"service.oauth.client_secret":"nested-echoed-secret",' +
+				'"tenant.name":"visible"}'
+		)
+
+		for (const secret of [
+			'echoed-client-secret',
+			'echoed-password',
+			'nested-echoed-secret',
+		]) {
+			expect(output).not.toContain(secret)
+		}
+		expect(output).toContain('"tenant.name":"visible"')
+	})
+
+	it('redacts authentication-prefixed credentials without suppressing Basic prose', () => {
+		const output = safeStringify({
+			message: [
+				'Bearer authentication',
+				'Bearer authentication.token',
+				'Bearer authentication-secret',
+				'Basic authentication.token',
+				'Basic authentication-secret',
+				'Using basic authentication; refresh: 30s',
+			].join('\n'),
+		})
+
+		expect(output).not.toContain('Bearer authentication')
+		expect(output).not.toContain('authentication.token')
+		expect(output).not.toContain('authentication-secret')
+		expect(output).toContain('Using basic authentication; refresh: 30s')
+	})
+
+	it('redacts URL credentials and query data from error text', () => {
+		const output = sanitizeSensitiveString(
+			'Request failed for https://api-user:url-password@api.example.test/v1/jobs?access_token=query-token#fragment'
+		)
+
+		expect(output).toBe('Request failed for https://api.example.test/v1/jobs')
+	})
+
+	it('redacts all userinfo before the last @ in a URL authority', () => {
+		const output = sanitizeSensitiveString(
+			'Request failed for https://user@name:password@api.example.test/v1/jobs?access_token=query-secret'
+		)
+
+		expect(output).toBe('Request failed for https://api.example.test/v1/jobs')
 	})
 
 	it('reduces an error to its name, code, and sanitized message', () => {
@@ -342,5 +431,70 @@ describe('CamundaSupportLogger redaction', () => {
 		expect(errorForLogging('client_secret=thrown-secret')).toBe(
 			'client_secret=[REDACTED]'
 		)
+	})
+
+	it('does not throw when a non-Error value cannot be converted to a string', () => {
+		const nullPrototypeValue: object = Object.create(null)
+		const throwingToString = {
+			toString() {
+				throw new Error('coercion-secret')
+			},
+		}
+
+		expect(errorForLogging(nullPrototypeValue)).toBe('[Unserializable error]')
+		expect(errorForLogging(throwingToString)).toBe('[Unserializable error]')
+	})
+
+	it('redacts environment-style credential assignments from error messages', () => {
+		const output = errorForLogging(
+			new Error(
+				'ZEEBE_CLIENT_SECRET=zeebe-secret ' +
+					'CAMUNDA_OAUTH_CLIENT_SECRET=camunda-secret ' +
+					'client_secret=plain-secret ZEEBE_CLIENT_ID=zeebe-client ' +
+					'CAMUNDA__CLIENT_ID=camunda-client'
+			)
+		)
+
+		expect(output).not.toContain('zeebe-secret')
+		expect(output).not.toContain('camunda-secret')
+		expect(output).not.toContain('plain-secret')
+		expect(output).toContain('ZEEBE_CLIENT_ID=zeebe-client')
+		expect(output).toContain('CAMUNDA__CLIENT_ID=camunda-client')
+	})
+
+	it('redacts sensitive assignments after repeated namespace separators', () => {
+		const output = sanitizeSensitiveString(
+			'service-client_secret=single-hyphen-value ' +
+				'service--client_secret=double-hyphen-value ' +
+				'service_client_secret=single-underscore-value ' +
+				'CAMUNDA__CLIENT_SECRET=double-underscore-value ' +
+				'CAMUNDA___CLIENT_SECRET=triple-underscore-value ' +
+				'service_-_client_secret=mixed-separator-value ' +
+				'--secret=option-style-value'
+		)
+
+		for (const secret of [
+			'single-hyphen-value',
+			'double-hyphen-value',
+			'single-underscore-value',
+			'double-underscore-value',
+			'triple-underscore-value',
+			'mixed-separator-value',
+			'option-style-value',
+		]) {
+			expect(output).not.toContain(secret)
+		}
+		expect(output).toContain('CAMUNDA__CLIENT_SECRET=[REDACTED]')
+	})
+
+	it.each([
+		['a long namespace identifier', 'a-'],
+		['unterminated private-key markers', '-----BEGIN PRIVATE KEY-----\n'],
+		['unterminated credential arrays', 'password:[ x '],
+	])('sanitizes %s in linear time', (_name, unit) => {
+		const input = unit.repeat(ADVERSARIAL_INPUT_LENGTH / unit.length)
+		const start = performance.now()
+		sanitizeSensitiveString(input)
+		expect(performance.now() - start).toBeLessThan(SANITIZE_BUDGET_MS)
 	})
 })

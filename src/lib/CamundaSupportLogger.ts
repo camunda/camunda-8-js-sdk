@@ -167,27 +167,52 @@ function isSensitiveLogKey(key: string) {
 	)
 }
 
+function redactPrivateKeyBlocks(value: string) {
+	const begin = /-----BEGIN (?:[^-\s]+ )?PRIVATE KEY-----/g
+	const end = /-----END (?:[^-\s]+ )?PRIVATE KEY-----/g
+	let sanitized = ''
+	let copiedThrough = 0
+	for (let match = begin.exec(value); match; match = begin.exec(value)) {
+		end.lastIndex = begin.lastIndex
+		// Without an END after this BEGIN, no later BEGIN has one either.
+		if (!end.exec(value)) {
+			break
+		}
+		sanitized += value.slice(copiedThrough, match.index) + REDACTED
+		copiedThrough = begin.lastIndex = end.lastIndex
+	}
+	return sanitized + value.slice(copiedThrough)
+}
+
 export function sanitizeSensitiveString(value: string) {
 	return (
-		value
-			.replace(
-				/-----BEGIN (?:[^-\s]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[^-\s]+ )?PRIVATE KEY-----/g,
-				REDACTED
-			)
+		redactPrivateKeyBlocks(value)
 			// Header values can contain multiple credentials (`Cookie: a=1; b=2`),
 			// so redact a quoted value or the whole remainder of the line.
+			// Patterns stay linear: the lookbehind (not \b, which never matches
+			// after `_`) covers namespaced keys such as `ZEEBE_CLIENT_SECRET`, and
+			// an unterminated `[` redacts to the end instead of backtracking.
 			.replace(
-				/\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[[^\]]*\]|[^\n"]*)/gi,
+				/(?<![a-z0-9])(authorization|proxy-authorization|cookie|set-cookie|x-api-key)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[[^\]]*\]?|[^\n"]*)/gi,
 				`$1$2${REDACTED}`
 			)
-			// Case-sensitive, so prose such as "basic authentication" is kept.
-			.replace(/\b(Basic|Bearer)\s+[A-Za-z0-9._~+/=-]+/g, `$1 ${REDACTED}`)
+			// Keep the prose "basic authentication"; redact any other credential.
 			.replace(
-				/([a-z][a-z0-9+.-]*:\/\/)([^/@\s]+@)?([^\s?#]+)(\?[^\s#]*)?(#[^\s]*)?/gi,
-				(_match, protocol, _userinfo, path) => `${protocol}${path}`
+				/\b(Basic|Bearer)\s+([A-Za-z0-9._~+/=-]+)/gi,
+				(match, scheme: string, credential: string) =>
+					scheme.toLowerCase() === 'basic' &&
+					credential.toLowerCase() === 'authentication'
+						? match
+						: `${scheme} ${REDACTED}`
+			)
+			// Start only at a scheme boundary to stay linear; strip all userinfo.
+			.replace(
+				/(?<![a-z0-9+.-])([0-9+.-]*)([a-z][a-z0-9+.-]*:\/\/)([^/?#\s]*@)?([^\s?#]+)(\?[^\s#]*)?(#[^\s]*)?/gi,
+				(_match, prefix, protocol, _userinfo, path) =>
+					`${prefix}${protocol}${path}`
 			)
 			.replace(
-				/\b(access[_-]?token|api[_-]?key|authorization|client[_-]?assertion|client[_-]?secret|cookie|id[_-]?token|password|passphrase|refresh[_-]?token|secret|token)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[[^\]]*\]|[^\s&,;}]+)/gi,
+				/(?<![a-z0-9])(access[_-]?token|api[_-]?key|authorization|client[_-]?assertion|client[_-]?secret|cookie|id[_-]?token|password|passphrase|refresh[_-]?token|secret|token)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[[^\]]*\]?|[^\s&,;}]+)/gi,
 				`$1$2${REDACTED}`
 			)
 	)
@@ -199,13 +224,18 @@ export function sanitizeSensitiveString(value: string) {
  * loggers serialize. Enforced by `no-restricted-syntax` in .eslintrc.json.
  */
 export function errorForLogging(error: unknown): string {
-	if (!(error instanceof Error)) {
-		return sanitizeSensitiveString(String(error))
+	try {
+		if (!(error instanceof Error)) {
+			return sanitizeSensitiveString(String(error))
+		}
+		const code = (error as { code?: unknown }).code
+		return sanitizeSensitiveString(
+			`${error.name}${code === undefined ? '' : ` [${code}]`}: ${error.message}`
+		)
+	} catch {
+		// Thrown values can have hostile or missing string-coercion methods.
+		return '[Unserializable error]'
 	}
-	const code = (error as { code?: unknown }).code
-	return sanitizeSensitiveString(
-		`${error.name}${code === undefined ? '' : ` [${code}]`}: ${error.message}`
-	)
 }
 
 export function redactUrlForLogging(url: URL | string | undefined) {
