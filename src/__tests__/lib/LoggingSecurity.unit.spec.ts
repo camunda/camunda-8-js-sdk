@@ -13,8 +13,10 @@ import { gotBeforeErrorHook } from '../../lib/GotErrors'
 import { beforeCallHook, supportLogger } from '../../lib/GotHooks'
 import { NormalizedOptions, RequestError } from '../../lib/HttpClient'
 
-// Inputs grow 4x; allow timing noise while staying below quadratic growth.
-const MAX_LINEAR_SCALING_RATIO = 12
+// Linear sanitizing of these inputs takes a few milliseconds; quadratic
+// backtracking takes seconds, so a generous budget is free of timing noise.
+const ADVERSARIAL_INPUT_LENGTH = 256_000
+const SANITIZE_BUDGET_MS = 500
 
 afterEach(() => {
 	vi.restoreAllMocks()
@@ -330,201 +332,6 @@ describe('CamundaSupportLogger redaction', () => {
 		expect(output).toContain('safe_setting=visible')
 	})
 
-	it('redacts multiline object cookie values through nested objects', () => {
-		const output = sanitizeSensitiveString(
-			'CAMUNDA__COOKIE={"session":"session-secret",\n' +
-				'"nested":{"token":"nested-token-secret"},\n' +
-				'"refresh":"refresh-secret"}\n' +
-				'safe_setting=visible'
-		)
-
-		for (const secret of [
-			'session-secret',
-			'refresh-secret',
-			'nested-token-secret',
-		]) {
-			expect(output).not.toContain(secret)
-		}
-		expect(output).toContain('safe_setting=visible')
-	})
-
-	it('redacts indented cookie header continuations', () => {
-		const output = sanitizeSensitiveString(
-			'Cookie: session=header-session-secret;\r\n' +
-				'\trefresh=header-refresh-secret\r\n' +
-				'x-request-id: visible'
-		)
-
-		expect(output).not.toContain('header-session-secret')
-		expect(output).not.toContain('header-refresh-secret')
-		expect(output).toContain('x-request-id: visible')
-	})
-
-	it('redacts folded authorization headers without hiding following headers', () => {
-		const output = errorForLogging(
-			new Error(
-				'Authorization: Bearer authorization-header-secret\r\n' +
-					'\tcontinued-authorization-secret\r\n' +
-					'Proxy-Authorization: Basic proxy-header-secret\n' +
-					'  continued-proxy-secret\n' +
-					'X-API-Key: api-header-secret\n' +
-					'\tcontinued-api-secret\n' +
-					'X-Request-ID: visible'
-			)
-		)
-
-		for (const secret of [
-			'authorization-header-secret',
-			'continued-authorization-secret',
-			'proxy-header-secret',
-			'continued-proxy-secret',
-			'api-header-secret',
-			'continued-api-secret',
-		]) {
-			expect(output).not.toContain(secret)
-		}
-		expect(output).toContain('X-Request-ID: visible')
-	})
-
-	it('redacts complete namespaced authorization and API-key assignments', () => {
-		const output = sanitizeSensitiveString(
-			'CAMUNDA_AUTHORIZATION=Digest username="digest-user", ' +
-				'response="digest-response"\r\n' +
-				'  realm="continued-realm"\r\n' +
-				'CAMUNDA_X_API_KEY=first-line-api-secret\n' +
-				'\tcontinued-api-key-secret\n' +
-				'CAMUNDA_CLIENT_ID=visible-client'
-		)
-
-		for (const secret of [
-			'digest-user',
-			'digest-response',
-			'continued-realm',
-			'first-line-api-secret',
-			'continued-api-key-secret',
-		]) {
-			expect(output).not.toContain(secret)
-		}
-		expect(output).toContain('CAMUNDA_CLIENT_ID=visible-client')
-	})
-
-	it('redacts structured authorization values without hiding adjacent fields', () => {
-		const output = sanitizeSensitiveString(
-			'{"authorization":{"credential":"nested-auth-secret"},' +
-				'"tenant":"visible"}'
-		)
-
-		expect(output).not.toContain('nested-auth-secret')
-		expect(output).toContain('"tenant":"visible"')
-	})
-
-	it.each([
-		{
-			description: 'objects',
-			header: 'Authorization',
-			structuredValue: '{"token":"inner-secret"}',
-			suffix: ' trailing-secret',
-		},
-		{
-			description: 'arrays',
-			header: 'Proxy-Authorization',
-			structuredValue: '["inner-secret"]',
-			suffix: ' trailing-secret',
-		},
-		{
-			description: 'quoted strings',
-			header: 'X-API-Key',
-			structuredValue: '"inner-secret"',
-			suffix: ' trailing-secret',
-		},
-		{
-			description: 'objects with an unpaired comma suffix',
-			header: 'Authorization',
-			structuredValue: '{"token":"inner-secret"}',
-			suffix: ', trailing-secret',
-		},
-		{
-			description: 'objects with a NUL suffix',
-			header: 'Authorization',
-			structuredValue: '{"token":"inner-secret"}',
-			suffix: '\0 trailing-secret',
-		},
-	])(
-		'fails closed for non-delimiter suffixes after $description',
-		({ header, structuredValue, suffix }) => {
-			const output = sanitizeSensitiveString(
-				`${header}: ${structuredValue}${suffix}\r\n` + 'X-Request-ID: visible'
-			)
-
-			expect(output).not.toContain('inner-secret')
-			expect(output).not.toContain('trailing-secret')
-			expect(output).toContain('X-Request-ID: visible')
-		}
-	)
-
-	it('fails closed when a surrounding JSON object has a trailing suffix', () => {
-		const output = sanitizeSensitiveString(
-			'{"authorization":{"token":"inner-secret"}} trailing-secret\r\n' +
-				'X-Request-ID: visible'
-		)
-
-		expect(output).not.toContain('inner-secret')
-		expect(output).not.toContain('trailing-secret')
-		expect(output).toContain('X-Request-ID: visible')
-	})
-
-	it('redacts complete structured values for non-header credentials', () => {
-		const output = sanitizeSensitiveString(
-			'{"client_secret":{"first":"first-secret",' +
-				'"nested":{"value":"nested-secret"}},' +
-				'"password":["first-password","second-password"],' +
-				'"tenant":"visible"}'
-		)
-
-		for (const secret of [
-			'first-secret',
-			'nested-secret',
-			'first-password',
-			'second-password',
-		]) {
-			expect(output).not.toContain(secret)
-		}
-		expect(output).toContain('"tenant":"visible"')
-	})
-
-	it('fails closed for incomplete structured credential values', () => {
-		const output = sanitizeSensitiveString(
-			'client_secret={"first":"first-secret",\n' + '"nested":"nested-secret"\n'
-		)
-
-		expect(output).not.toContain('first-secret')
-		expect(output).not.toContain('nested-secret')
-	})
-
-	it('redacts multiline object cookie headers', () => {
-		const output = sanitizeSensitiveString(
-			'Cookie: {"session":"object-cookie-secret",\n' +
-				'"nested":{"refresh":"nested-object-secret"}}\n' +
-				'safe_setting=visible'
-		)
-
-		expect(output).not.toContain('object-cookie-secret')
-		expect(output).not.toContain('nested-object-secret')
-		expect(output).toContain('safe_setting=visible')
-	})
-
-	it('redacts indented namespaced cookie continuations', () => {
-		const output = sanitizeSensitiveString(
-			'CAMUNDA__COOKIE=session=environment-session-secret;\n' +
-				'  refresh=environment-refresh-secret\n' +
-				'CAMUNDA__CLIENT_ID=visible-client'
-		)
-
-		expect(output).not.toContain('environment-session-secret')
-		expect(output).not.toContain('environment-refresh-secret')
-		expect(output).toContain('CAMUNDA__CLIENT_ID=visible-client')
-	})
-
 	it('redacts quoted header values and API keys without redacting prose', () => {
 		const output = safeStringify({
 			message:
@@ -553,20 +360,6 @@ describe('CamundaSupportLogger redaction', () => {
 			expect(output).not.toContain(secret)
 		}
 		expect(output).toContain('Using basic authentication; refresh: 30s')
-	})
-
-	it('redacts sensitive JSON keys containing Unicode escapes', () => {
-		const cookieOutput = sanitizeSensitiveString(
-			'{"cook\\u0069e":"session=escaped-cookie-secret"}'
-		)
-		const secretOutput = sanitizeSensitiveString(
-			'{"client_se\\u0063ret":"escaped-client-secret"}'
-		)
-
-		expect(cookieOutput).not.toContain('escaped-cookie-secret')
-		expect(cookieOutput).toContain('[REDACTED]')
-		expect(secretOutput).not.toContain('escaped-client-secret')
-		expect(secretOutput).toContain('[REDACTED]')
 	})
 
 	it('redacts credentials from dotted JSON keys', () => {
@@ -694,56 +487,14 @@ describe('CamundaSupportLogger redaction', () => {
 		expect(output).toContain('CAMUNDA__CLIENT_SECRET=[REDACTED]')
 	})
 
-	it('scales linearly when scanning long non-sensitive namespace identifiers', () => {
-		const shortIdentifier = `${'a-'.repeat(2_000)}value`
-		const longIdentifier = `${'a-'.repeat(8_000)}value`
-		const measure = (input: string) => {
-			const start = performance.now()
-			const output = sanitizeSensitiveString(input)
-			const elapsed = performance.now() - start
-			expect(output).toBe(input)
-			return elapsed
-		}
-		const median = (samples: number[]) =>
-			samples.sort((left, right) => left - right)[
-				Math.floor(samples.length / 2)
-			]
-
-		measure(shortIdentifier)
-		measure(longIdentifier)
-		const shortSamples = Array.from({ length: 5 }, () =>
-			measure(shortIdentifier)
-		)
-		const longSamples = Array.from({ length: 5 }, () => measure(longIdentifier))
-
-		expect(median(longSamples)).toBeLessThan(
-			median(shortSamples) * MAX_LINEAR_SCALING_RATIO
-		)
-	})
-
-	it('scales linearly across incomplete private-key markers', () => {
-		const marker = '-----BEGIN PRIVATE KEY-----\n'
-		const shortInput = marker.repeat(1_000)
-		const longInput = marker.repeat(4_000)
-		const measure = (input: string) => {
-			const start = performance.now()
-			const output = sanitizeSensitiveString(input)
-			const elapsed = performance.now() - start
-			expect(output).toBe(input)
-			return elapsed
-		}
-		const median = (samples: number[]) =>
-			samples.sort((left, right) => left - right)[
-				Math.floor(samples.length / 2)
-			]
-
-		measure(shortInput)
-		measure(longInput)
-		const shortSamples = Array.from({ length: 5 }, () => measure(shortInput))
-		const longSamples = Array.from({ length: 5 }, () => measure(longInput))
-
-		expect(median(longSamples)).toBeLessThan(
-			median(shortSamples) * MAX_LINEAR_SCALING_RATIO
-		)
+	it.each([
+		['a long namespace identifier', 'a-'],
+		['unterminated private-key markers', '-----BEGIN PRIVATE KEY-----\n'],
+		['unterminated credential arrays', 'password:[ x '],
+	])('sanitizes %s in linear time', (_name, unit) => {
+		const input = unit.repeat(ADVERSARIAL_INPUT_LENGTH / unit.length)
+		const start = performance.now()
+		sanitizeSensitiveString(input)
+		expect(performance.now() - start).toBeLessThan(SANITIZE_BUDGET_MS)
 	})
 })

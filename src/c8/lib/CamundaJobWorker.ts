@@ -324,8 +324,15 @@ export class CamundaJobWorker<
 				)
 			}
 			this.log.error(`Failing the job`, this.logMeta())
+			// The incident keeps the handler's own message; only logs are redacted.
+			let errorMessage = loggedError
+			try {
+				errorMessage = String(e)
+			} catch {
+				// Thrown values can have hostile or missing string-coercion methods.
+			}
 			await job.fail({
-				errorMessage: loggedError,
+				errorMessage,
 				retries: job.retries - 1,
 			})
 		} finally {

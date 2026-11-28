@@ -82,7 +82,7 @@ function createActivatedJob() {
 }
 
 describe('REST job worker error logging', () => {
-	it('redacts handler messages and stacks while still failing the job', async () => {
+	it('redacts handler messages and stacks from logs while failing the job with the original message', async () => {
 		const memoryLogger = createMemoryLogger()
 		const { restClient, worker } = createJobHandlerWorker(
 			memoryLogger.logger,
@@ -104,7 +104,8 @@ describe('REST job worker error logging', () => {
 			await vi.waitFor(() => expect(worker.currentlyActiveJobCount).toBe(0))
 
 			expect(fail).toHaveBeenCalledWith({
-				errorMessage: expect.stringContaining('[REDACTED]'),
+				errorMessage:
+					'Error: Handler failed with bearer token-value and basic credentials',
 				retries: 2,
 			})
 
@@ -118,10 +119,7 @@ describe('REST job worker error logging', () => {
 				stack: expect.stringContaining('[REDACTED]'),
 			})
 
-			const output = JSON.stringify({
-				logs: memoryLogger.calls,
-				failures: fail.mock.calls,
-			})
+			const output = JSON.stringify(memoryLogger.calls)
 			expect(output).not.toContain('token-value')
 			expect(output).not.toContain('credentials')
 		} finally {
