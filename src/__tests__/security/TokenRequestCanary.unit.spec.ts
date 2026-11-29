@@ -411,6 +411,52 @@ describe('token request failure paths do not leak the client secret', () => {
 		}
 	)
 
+	it.each([
+		['URL-encoded', 'scope', encodeURIComponent],
+		[
+			'form-encoded',
+			'scope',
+			(v: string) => new URLSearchParams({ x: v }).toString().slice(2),
+		],
+		['URL-encoded', 'token_type', encodeURIComponent],
+		[
+			'form-encoded',
+			'token_type',
+			(v: string) => new URLSearchParams({ x: v }).toString().slice(2),
+		],
+	])(
+		'HTTP 200 with a %s secret echoed into %s is rejected and not cached',
+		async (_form, field, encode) => {
+			// Space, +, / and = make every encoding differ from the raw value.
+			const s = `${secret()} +/=`
+			const forms = [
+				s,
+				encodeURIComponent(s),
+				new URLSearchParams({ x: s }).toString().slice(2),
+			]
+			const url = await listen(
+				echoSecret((sent) => ({
+					access_token: jwt({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+					expires_in: 3600,
+					[field]: `x ${encode(sent)}`,
+				}))
+			)
+			const p = provider(url, s)
+			const errors = await failures(p)
+			expect(errors[0]).toBeInstanceOf(Error)
+			assertNoCanary(s, errors)
+			const everything = [
+				...errors.map(renderError),
+				captured.join('\n'),
+				filesIn(cacheDir),
+				util.inspect(p, { depth: Infinity, showHidden: true }),
+			].join('\n')
+			for (const f of forms) {
+				expect(everything).not.toContain(f)
+			}
+		}
+	)
+
 	it('errors keep the status code so callers can still branch on it', async () => {
 		const url = await listen(echoBody(401))
 		const [e] = await failures(provider(url, secret()))

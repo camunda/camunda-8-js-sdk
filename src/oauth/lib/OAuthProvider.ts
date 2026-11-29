@@ -24,7 +24,7 @@ import { IHeadersProvider, Token, TokenError } from '../index'
 import { errorForLogging } from '../../lib/CamundaSupportLogger'
 
 import { HeadersPromise, TokenGrantAudienceType } from './IHeadersProvider'
-import { TokenRequestError } from './TokenRequestError'
+import { containsSecret, TokenRequestError } from './TokenRequestError'
 
 const trace = debug('camunda:oauth')
 
@@ -544,7 +544,8 @@ export class OAuthProvider implements IHeadersProvider {
 					)
 				}
 				// Declared metadata fields must be scalars of the expected type and
-				// must not echo the client secret; they are logged and cached.
+				// must not echo the client secret in any form (raw, URL- or
+				// form-encoded); they are logged and cached.
 				const secretValue = clientSecretToUse.reveal()
 				const badField = (
 					[
@@ -555,7 +556,7 @@ export class OAuthProvider implements IHeadersProvider {
 					const v = (t as Record<string, unknown>)[k]
 					if (v === undefined) return false
 					if (typeof v !== type) return true
-					return !!secretValue && (v as string).includes(secretValue)
+					return containsSecret(v as string, [secretValue])
 				})
 				if (badField) {
 					throw new TokenRequestError(

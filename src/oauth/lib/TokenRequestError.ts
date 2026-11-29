@@ -141,7 +141,14 @@ export class TokenRequestError extends Error {
 	}
 }
 
-function redactor(secrets: readonly (string | undefined)[] = []) {
+/**
+ * Every form in which a credential sent in a request can come back: raw,
+ * URL-encoded and form-encoded. Longest first, so a raw value is not
+ * half-replaced inside its encoded form.
+ */
+export function secretForms(
+	secrets: readonly (string | undefined)[] = []
+): string[] {
 	const needles = new Set<string>()
 	for (const s of secrets) {
 		if (!s) continue
@@ -149,8 +156,19 @@ function redactor(secrets: readonly (string | undefined)[] = []) {
 		needles.add(encodeURIComponent(s))
 		needles.add(new URLSearchParams({ x: s }).toString().slice(2))
 	}
-	// Longest first, so a raw value is not half-replaced inside its encoded form.
-	const list = [...needles].sort((a, b) => b.length - a.length)
+	return [...needles].sort((a, b) => b.length - a.length)
+}
+
+/** True if `text` contains any form of any of the secrets. */
+export function containsSecret(
+	text: string,
+	secrets: readonly (string | undefined)[]
+): boolean {
+	return secretForms(secrets).some((n) => text.includes(n))
+}
+
+function redactor(secrets: readonly (string | undefined)[] = []) {
+	const list = secretForms(secrets)
 	return (text: string) => list.reduce((t, n) => t.split(n).join('***'), text)
 }
 
