@@ -18,7 +18,10 @@ import path from 'path'
 
 const isPosix = process.platform !== 'win32'
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0
+const O_NONBLOCK = isPosix ? fs.constants.O_NONBLOCK ?? 0 : 0
 const GROUP_OTHER = 0o077
+const GROUP_OTHER_WRITE = 0o022
+const STICKY = 0o1000
 
 const currentUid = () =>
 	isPosix && typeof process.getuid === 'function' ? process.getuid() : undefined
@@ -53,6 +56,29 @@ export function prepareCacheDir(dir: string): CacheDirCheck {
 			reason: `it is owned by uid ${stat.uid}, not the current user (uid ${uid})`,
 		}
 	}
+	// Every ancestor must be impossible for another user to rename or replace:
+	// owned by root or the current user, and not group/other-writable unless
+	// sticky (like /tmp). Otherwise a later operation on the saved path could
+	// be redirected into a directory nobody checked.
+	for (
+		let parent = path.dirname(resolved), child = resolved;
+		parent !== child;
+		child = parent, parent = path.dirname(parent)
+	) {
+		const p = fs.lstatSync(parent)
+		if (uid !== undefined && p.uid !== 0 && p.uid !== uid) {
+			return {
+				safe: false,
+				reason: `its parent ${parent} is owned by uid ${p.uid}, so another user could replace it`,
+			}
+		}
+		if (p.mode & GROUP_OTHER_WRITE && !(p.mode & STICKY)) {
+			return {
+				safe: false,
+				reason: `its parent ${parent} is group/other-writable without the sticky bit, so another user could replace it`,
+			}
+		}
+	}
 	if (stat.mode & GROUP_OTHER) {
 		// Created by an older SDK version or another tool with a wider mode.
 		// Strip group/other bits only; never widen the user's own bits.
@@ -81,7 +107,9 @@ export function prepareCacheDir(dir: string): CacheDirCheck {
  */
 export function writeSecureFile(dir: string, name: string, data: string) {
 	const target = path.join(dir, name)
-	const tmp = path.join(dir, `.${name}.${randomUUID()}.tmp`)
+	// A short name independent of `name`, so a long target name that fits the
+	// file system's component limit cannot overflow it once decorated.
+	const tmp = path.join(dir, `.${randomUUID()}.tmp`)
 	const fd = fs.openSync(
 		tmp,
 		fs.constants.O_WRONLY |
@@ -91,13 +119,14 @@ export function writeSecureFile(dir: string, name: string, data: string) {
 		0o600
 	)
 	try {
-		fs.writeFileSync(fd, data)
-	} finally {
-		fs.closeSync(fd)
-	}
-	try {
+		try {
+			fs.writeFileSync(fd, data)
+		} finally {
+			fs.closeSync(fd)
+		}
 		fs.renameSync(tmp, target)
 	} catch (e) {
+		// Never leave partial token data behind after a write, close or rename failure.
 		try {
 			fs.unlinkSync(tmp)
 		} catch {
@@ -119,7 +148,9 @@ export type SecureRead =
 export function readSecureFile(file: string): SecureRead {
 	let fd: number
 	try {
-		fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW)
+		// O_NONBLOCK: a planted FIFO opens immediately (and is rejected by the
+		// fstat check below) instead of blocking the event loop for a writer.
+		fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException).code
 		return {
