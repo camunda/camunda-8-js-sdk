@@ -9,7 +9,7 @@ import {
 	gotBeforeErrorHook,
 	GotRetryConfig,
 } from '../../lib'
-import { Secret, revealSecret } from '../../lib/Secret'
+import { Secret, revealSecret, toSecret } from '../../lib/Secret'
 import { IHeadersProvider } from '../index'
 
 import { TokenGrantAudienceType } from './IHeadersProvider'
@@ -38,7 +38,7 @@ export class CookieAuthProvider implements IHeadersProvider {
 
 		this.authUrl = config.CAMUNDA_COOKIE_AUTH_URL
 		this.username = config.CAMUNDA_COOKIE_AUTH_USERNAME
-		this.#password = config.CAMUNDA_COOKIE_AUTH_PASSWORD
+		this.#password = toSecret(config.CAMUNDA_COOKIE_AUTH_PASSWORD)
 
 		this.rest = GetCustomCertificateBuffer(config).then(
 			(certificateAuthority) =>

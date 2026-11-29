@@ -5,7 +5,7 @@ import {
 	CamundaConfigurationInput,
 	RequireConfiguration,
 } from '../../lib'
-import { Secret } from '../../lib/Secret'
+import { Secret, toSecret } from '../../lib/Secret'
 
 import { IHeadersProvider, TokenGrantAudienceType } from './IHeadersProvider'
 
@@ -28,7 +28,7 @@ export class BasicAuthProvider implements IHeadersProvider {
 			'CAMUNDA_BASIC_AUTH_USERNAME'
 		)
 		this.#password = RequireConfiguration(
-			config.CAMUNDA_BASIC_AUTH_PASSWORD,
+			toSecret(config.CAMUNDA_BASIC_AUTH_PASSWORD),
 			'CAMUNDA_BASIC_AUTH_PASSWORD'
 		)
 	}

@@ -41,7 +41,7 @@ export class BearerAuthProvider implements IHeadersProvider {
 		)
 
 		this.bearerToken = RequireConfiguration(
-			config.CAMUNDA_OAUTH_TOKEN,
+			toSecret(config.CAMUNDA_OAUTH_TOKEN),
 			'CAMUNDA_OAUTH_TOKEN'
 		)
 	}

@@ -97,7 +97,7 @@ describe('credential config keys', () => {
 			CamundaEnvironmentConfigurator.mergeConfigWithEnvironment(values)
 		for (const key of SECRET_CONFIG_KEYS) {
 			expect(merged[key]).toBeInstanceOf(Secret)
-			expect(merged[key]?.reveal()).toBe(values[key])
+			expect(revealSecret(merged[key])).toBe(values[key])
 			expectNoCanary(merged, values[key])
 		}
 	})
@@ -114,7 +114,7 @@ describe('credential config keys', () => {
 		const merged =
 			fresh.CamundaEnvironmentConfigurator.mergeConfigWithEnvironment({})
 		for (const key of SECRET_CONFIG_KEYS) {
-			expect(merged[key]?.reveal()).toBe(values[key])
+			expect((merged[key] as { reveal(): string }).reveal()).toBe(values[key])
 			expectNoCanary(merged, values[key])
 		}
 	})
@@ -253,4 +253,40 @@ describe('Secret review fixes (PR #918)', () => {
 			vi.resetModules()
 		}
 	}, 30_000)
+
+	it.each([
+		['string', ''],
+		['Secret', new Secret('')],
+	])(
+		'an empty %s credential is treated as absent by every provider',
+		(_form, empty) => {
+			expect(toSecret(empty)).toBeUndefined()
+			expect(
+				() =>
+					new BasicAuthProvider({
+						config: {
+							CAMUNDA_BASIC_AUTH_USERNAME: 'user',
+							CAMUNDA_BASIC_AUTH_PASSWORD: empty,
+						},
+					})
+			).toThrow(/CAMUNDA_BASIC_AUTH_PASSWORD/)
+			expect(
+				() => new BearerAuthProvider({ config: { CAMUNDA_OAUTH_TOKEN: empty } })
+			).toThrow(/CAMUNDA_OAUTH_TOKEN/)
+			const merged = CamundaEnvironmentConfigurator.mergeConfigWithEnvironment({
+				ZEEBE_CLIENT_SECRET: empty,
+				CAMUNDA_CONSOLE_CLIENT_SECRET: empty,
+				CAMUNDA_OAUTH_TOKEN: empty,
+				CAMUNDA_BASIC_AUTH_PASSWORD: empty,
+				CAMUNDA_COOKIE_AUTH_PASSWORD: empty,
+			})
+			for (const key of SECRET_CONFIG_KEYS) {
+				// The explicit-clear sentinel survives a re-merge with the environment.
+				expect(merged[key]).toBe('')
+				expect(
+					CamundaEnvironmentConfigurator.mergeConfigWithEnvironment(merged)[key]
+				).toBe('')
+			}
+		}
+	)
 })

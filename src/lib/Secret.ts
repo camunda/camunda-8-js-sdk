@@ -43,10 +43,14 @@ export class Secret {
 	}
 }
 
-/** Wraps a credential in a {@link Secret}. Empty strings and undefined stay undefined. */
+/**
+ * Wraps a credential in a {@link Secret}. Empty values (an empty string or a
+ * `Secret` holding an empty string) and undefined become undefined, so an
+ * empty credential is treated as absent in either form.
+ */
 export function toSecret(value: string | Secret | undefined | null) {
 	if (value instanceof Secret) {
-		return value
+		return value.reveal() === '' ? undefined : value
 	}
 	if (value === undefined || value === null || value === '') {
 		return undefined
@@ -69,17 +73,39 @@ export const SECRET_CONFIG_KEYS = [
 
 export type SecretConfigKey = (typeof SECRET_CONFIG_KEYS)[number]
 
-/** Returns a shallow copy of `config` with every credential key wrapped in a {@link Secret}. */
-export function wrapSecretConfig<T extends object>(config: T): T {
+/**
+ * A credential after wrapping: a non-empty {@link Secret}, the explicit-clear
+ * sentinel `''`, or undefined.
+ */
+export type WrappedSecret = Secret | '' | undefined
+
+/** `T` with every credential key typed as a {@link WrappedSecret}. */
+export type WrappedSecretConfig<T> = {
+	[K in keyof T]: K extends SecretConfigKey ? WrappedSecret : T[K]
+}
+
+/**
+ * Returns a shallow copy of `config` with every credential key wrapped in a
+ * {@link Secret}. An explicit empty value (`''` or an empty `Secret`) becomes
+ * the sentinel `''`: it holds no credential, and a later merge with the
+ * environment cannot restore a value the caller cleared.
+ */
+export function wrapSecretConfig<T extends object>(
+	config: T
+): WrappedSecretConfig<T> {
 	const out = { ...config } as Record<string, unknown>
 	for (const key of SECRET_CONFIG_KEYS) {
-		// An explicit empty string is kept as-is (it holds no credential), so a
-		// later merge with the environment cannot restore a value the caller cleared.
-		if (key in out && out[key] !== '') {
-			out[key] = toSecret(out[key] as string | Secret | undefined)
+		if (!(key in out)) {
+			continue
+		}
+		const value = out[key]
+		if (value === '' || (value instanceof Secret && value.reveal() === '')) {
+			out[key] = ''
+		} else {
+			out[key] = toSecret(value as string | Secret | undefined)
 		}
 	}
-	return out as T
+	return out as WrappedSecretConfig<T>
 }
 
 /**

@@ -8,7 +8,12 @@ import { Logger } from '../c8/lib/C8Logger'
 import type { IHeadersProvider } from '../oauth' // eslint-disable-line @typescript-eslint/no-unused-vars
 
 import type { BeforeRequestHook } from './HttpClient'
-import { Secret, SecretConfigKey, wrapSecretConfig } from './Secret'
+import {
+	Secret,
+	SecretConfigKey,
+	WrappedSecret,
+	wrapSecretConfig,
+} from './Secret'
 import {
 	emitConflictWarnings,
 	emitDeprecationWarnings,
@@ -525,7 +530,8 @@ const zeebeEnv = createEnv({
  * Note that although some values are passed to the constructor in the subkey `zeebeGrpcSettings`, they need no special treatment as environment variables.
  * Simply use the same name as the key in the `zeebeGrpcSettings` object for the environment variable, and the SDK will pick it up.
  */
-type SecretConfig = { [K in SecretConfigKey]: Secret | undefined }
+/** Credentials are a non-empty `Secret`, the explicit-clear sentinel `''`, or undefined. */
+type SecretConfig = { [K in SecretConfigKey]: WrappedSecret }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] }
 
@@ -555,7 +561,7 @@ export class CamundaEnvironmentConfigurator {
 	): ConfigWithMiddleware => {
 		const mergedConfig: ConfigWithMiddleware = wrapSecretConfig(
 			mergeWith({}, CamundaSDKConfiguration, config)
-		)
+		) as ConfigWithMiddleware
 
 		// Set default ZEEBE_GRPC_ADDRESS if neither it nor ZEEBE_ADDRESS are explicitly set
 		if (!mergedConfig.ZEEBE_GRPC_ADDRESS && !mergedConfig.ZEEBE_ADDRESS) {
@@ -589,7 +595,7 @@ export class CamundaEnvironmentConfigurator {
 }
 
 export type DeepPartial<T> = {
-	[K in keyof T]?: T[K] extends Secret | undefined
+	[K in keyof T]?: T[K] extends WrappedSecret
 		? T[K]
 		: T[K] extends object
 			? DeepPartial<T[K]>

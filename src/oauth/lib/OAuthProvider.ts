@@ -111,7 +111,7 @@ export class OAuthProvider implements IHeadersProvider {
 		)
 
 		this.clientId = config.ZEEBE_CLIENT_ID
-		this.#clientSecret = config.ZEEBE_CLIENT_SECRET
+		this.#clientSecret = toSecret(config.ZEEBE_CLIENT_SECRET)
 		this.#mTLSPrivateKey = config.CAMUNDA_CUSTOM_PRIVATE_KEY_PATH
 			? toSecret(
 					fs.readFileSync(config.CAMUNDA_CUSTOM_PRIVATE_KEY_PATH).toString()
@@ -122,7 +122,7 @@ export class OAuthProvider implements IHeadersProvider {
 			: undefined
 
 		this.consoleClientId = config.CAMUNDA_CONSOLE_CLIENT_ID
-		this.#consoleClientSecret = config.CAMUNDA_CONSOLE_CLIENT_SECRET
+		this.#consoleClientSecret = toSecret(config.CAMUNDA_CONSOLE_CLIENT_SECRET)
 
 		this.refreshWindow = config.CAMUNDA_OAUTH_TOKEN_REFRESH_THRESHOLD_MS
 
