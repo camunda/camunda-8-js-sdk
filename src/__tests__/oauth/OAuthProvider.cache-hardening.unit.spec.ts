@@ -157,6 +157,50 @@ describe.skipIf(skipOnWindows)(
 			}
 		})
 
+		it.each([
+			[0o666, 'group/other-writable, so its contents may have been replaced'],
+			[0o644, 'group/other-readable, so the token may have been copied'],
+		])('discards an own token file with mode %o (%s)', async (mode) => {
+			const cacheDir = makeTmpDir('oauth-925-loose-')
+			const plantedToken = jwt.sign({ planted: true }, 'attacker', {
+				expiresIn: 3600,
+			})
+			const tokenFile = path.join(
+				cacheDir,
+				'oauth-token-zeebe-client-ZEEBE.json'
+			)
+			fs.writeFileSync(
+				tokenFile,
+				JSON.stringify({
+					access_token: plantedToken,
+					expires_in: 3600,
+					expiry: Math.floor(Date.now() / 1000) + 3600,
+				})
+			)
+			// chmod explicitly: writeFileSync's mode is filtered by the umask.
+			fs.chmodSync(tokenFile, mode)
+
+			const server = startTokenServer()
+			try {
+				const o = await makeProvider({
+					CAMUNDA_OAUTH_URL: server.url,
+					ZEEBE_CLIENT_ID: 'zeebe-client',
+					CAMUNDA_TOKEN_CACHE_DIR: cacheDir,
+				})
+				const headers = await o.getHeaders('ZEEBE')
+				expect(headers.authorization).toMatch(/^Bearer /)
+				expect(headers.authorization).not.toContain(plantedToken)
+				await waitForRegularFile(tokenFile)
+				await settle()
+
+				// Replaced by a freshly fetched, private token.
+				expect(fs.readFileSync(tokenFile, 'utf8')).not.toContain(plantedToken)
+				expect(fs.statSync(tokenFile).mode & 0o077).toBe(0)
+			} finally {
+				await server.close()
+			}
+		})
+
 		it('disables the disk cache when the cache directory belongs to another user', async () => {
 			const cacheDir = makeTmpDir('oauth-925-foreign-')
 			// Make the directory look foreign: the provider sees another uid.

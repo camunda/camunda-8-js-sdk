@@ -704,8 +704,9 @@ export class OAuthProvider implements IHeadersProvider {
 		}
 		try {
 			trace(`Reading file cached token for ${audience}`)
-			// Refuses symlinks and files owned by another user; tightens an own
-			// file left with a wider mode by an older SDK (#737, #925).
+			// Refuses symlinks and files owned by another user, and discards an
+			// own file left with group/other access, e.g. by an older SDK
+			// (#737, #925).
 			const read = readSecureFile(tokenFileName)
 			if (!read.ok) {
 				this.log.warn(

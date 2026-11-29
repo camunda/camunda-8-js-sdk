@@ -143,7 +143,8 @@ export type SecureRead =
 /**
  * Read a cache file only if it is a regular file owned by the current user.
  * A symlink is refused (O_NOFOLLOW). An own file with group/other bits, as
- * written by older SDK versions, is tightened and then read.
+ * written by older SDK versions, is deleted and refused: its token may have
+ * been copied or replaced while it was exposed.
  */
 export function readSecureFile(file: string): SecureRead {
 	let fd: number
@@ -175,7 +176,20 @@ export function readSecureFile(file: string): SecureRead {
 				}
 			}
 			if (stat.mode & GROUP_OTHER) {
-				fs.fchmodSync(fd, stat.mode & 0o777 & ~GROUP_OTHER)
+				// Tightening the mode cannot undo what already happened: if it was
+				// writable, another user may have planted their token; if readable,
+				// they may have copied ours. Discard it and fetch a fresh token.
+				try {
+					fs.unlinkSync(file)
+				} catch {
+					/* still refused below; the next write replaces it atomically */
+				}
+				return {
+					ok: false,
+					reason: `its mode ${(stat.mode & 0o777).toString(
+						8
+					)} gave group/other access, so it was discarded`,
+				}
 			}
 		}
 		return { ok: true, data: fs.readFileSync(fd, 'utf8') }
