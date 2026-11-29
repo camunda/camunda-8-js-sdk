@@ -24,6 +24,7 @@ import { IHeadersProvider, Token, TokenError } from '../index'
 import { errorForLogging } from '../../lib/CamundaSupportLogger'
 
 import { HeadersPromise, TokenGrantAudienceType } from './IHeadersProvider'
+import { containsSecret, TokenRequestError } from './TokenRequestError'
 
 const trace = debug('camunda:oauth')
 
@@ -488,55 +489,156 @@ export class OAuthProvider implements IHeadersProvider {
 			hasClientCertificate: !!this.mTLSCertChain,
 			hasPrivateKey: !!this.#mTLSPrivateKey,
 		})
-		return this.rest.then((rest) =>
-			rest
-				.post(this.authServerUrl, options)
-				.then((res) => {
-					// If status 401 from SaaS, throw to trigger memoization upstream
-					if (this.isCamundaSaaS && res.statusCode === 401) {
-						const err = new Error(
-							`401 Unauthorized requesting token for Client Id ${clientIdToUse}`
-						)
-						throw err
-					}
-					return JSON.parse(res.body)
+		// Boundary: `options` holds the plain secret, and HTTP client errors keep a
+		// reference to it. Every failure leaves this method as a TokenRequestError
+		// built from allowlisted fields, with no reference to the original.
+		// See https://github.com/camunda/camunda-8-js-sdk/issues/917
+		return this.rest
+			.then((rest) => rest.post(this.authServerUrl, options))
+			.then((res) => {
+				// If status 401 from SaaS, throw to trigger memoization upstream
+				if (this.isCamundaSaaS && res.statusCode === 401) {
+					throw new TokenRequestError('401 Unauthorized', { statusCode: 401 })
+				}
+				return JSON.parse(res.body)
+			})
+			.then((t) => {
+				trace(`Got token from OAuth endpoint`)
+				const isTokenError = (t: unknown): t is TokenError =>
+					!!(t as TokenError).error
+				if (isTokenError(t)) {
+					throw TokenRequestError.fromOAuthError('Failed to get token', t, [
+						clientSecretToUse.reveal(),
+					])
+				}
+				if (t.access_token === undefined) {
+					this.log.error(
+						`Failed to get token: no access_token in response for audience ${audienceType}`
+					)
+					throw new TokenRequestError(
+						'Failed to get token: no access_token in response'
+					)
+				}
+				// Validate the JWT here with a fixed diagnostic: a jwt-decode parser
+				// error can quote fragments of the payload, which may echo credentials.
+				let payload: unknown
+				try {
+					payload = jwtDecode(t.access_token)
+				} catch {
+					throw new TokenRequestError(
+						'Failed to get token: access_token is not a valid JWT'
+					)
+				}
+				const exp =
+					payload && typeof payload === 'object'
+						? (payload as { exp?: unknown }).exp
+						: null
+				if (
+					payload === null ||
+					typeof payload !== 'object' ||
+					(exp !== undefined &&
+						(typeof exp !== 'number' || !Number.isFinite(exp)))
+				) {
+					throw new TokenRequestError(
+						'Failed to get token: access_token has an invalid exp claim'
+					)
+				}
+				// Declared metadata fields must be scalars of the expected type and
+				// must not echo the client secret in any form (raw, URL- or
+				// form-encoded); they are logged and cached.
+				const secretValue = clientSecretToUse.reveal()
+				// The access_token is cached, written to disk and sent on every
+				// request; jwtDecode does not check the signature segment, so an
+				// echoed secret there would otherwise pass.
+				// The JWT payload is base64url-encoded, so a raw search of
+				// access_token cannot see a (digits-only) secret echoed as exp; the
+				// decoded exp is logged and cached, so check it too.
+				if (
+					containsSecret(t.access_token, [secretValue]) ||
+					(exp !== undefined && containsSecret(String(exp), [secretValue]))
+				) {
+					throw new TokenRequestError(
+						'Failed to get token: invalid access_token in token response'
+					)
+				}
+				const badField = (
+					[
+						['scope', 'string'],
+						['token_type', 'string'],
+					] as const
+				).find(([k, type]) => {
+					const v = (t as Record<string, unknown>)[k]
+					if (v === undefined) return false
+					if (typeof v !== type) return true
+					return containsSecret(v as string, [secretValue])
 				})
-				.catch((e) => {
-					e.message = `Error requesting token for Client Id ${clientIdToUse}: ${e.message}`
-					this.log.error('Error requesting OAuth token')
-					throw e
-				})
-				.then((t) => {
-					trace(`Got token from OAuth endpoint`)
-					const isTokenError = (t: unknown): t is TokenError =>
-						!!(t as TokenError).error
-					if (isTokenError(t)) {
-						throw new Error(
-							`Failed to get token: ${t.error} - ${t.error_description}`
-						)
-					}
-					if (t.access_token === undefined) {
-						this.log.error(
-							`Failed to get token: no access_token in response for audience ${audienceType}`
-						)
-						throw new Error('Failed to get token: no access_token in response')
-					}
-					const token = { ...(t as Token), audience: audienceType }
-					if (this.useFileCache) {
-						this.sendToFileCache({
-							audience: audienceType,
-							token,
-							clientId: clientIdToUse,
-						})
-					}
-					this.sendToMemoryCache({
+				if (badField) {
+					throw new TokenRequestError(
+						`Failed to get token: invalid ${badField[0]} in token response`
+					)
+				}
+				// expires_in may be a number or a string of digits (e.g. Entra ID v1
+				// returns "3599"); normalise to a number, reject anything else.
+				const rawExpiresIn: unknown = (t as Record<string, unknown>).expires_in
+				let expiresIn: number | undefined
+				if (
+					(typeof rawExpiresIn === 'number' ||
+						typeof rawExpiresIn === 'string') &&
+					containsSecret(String(rawExpiresIn), [secretValue])
+				) {
+					// e.g. a digits-only secret echoed as expires_in.
+					throw new TokenRequestError(
+						'Failed to get token: invalid expires_in in token response'
+					)
+				} else if (rawExpiresIn === undefined) {
+					expiresIn = undefined
+				} else if (
+					typeof rawExpiresIn === 'number' &&
+					Number.isFinite(rawExpiresIn)
+				) {
+					expiresIn = rawExpiresIn
+				} else if (
+					typeof rawExpiresIn === 'string' &&
+					/^\d+$/.test(rawExpiresIn)
+				) {
+					expiresIn = Number(rawExpiresIn)
+				} else {
+					throw new TokenRequestError(
+						'Failed to get token: invalid expires_in in token response'
+					)
+				}
+				// Copy only the declared Token fields: arbitrary response properties
+				// (e.g. an echoed request body) must not reach the caches.
+				const token = {
+					access_token: t.access_token,
+					scope: t.scope,
+					expires_in: expiresIn,
+					token_type: t.token_type,
+					audience: audienceType,
+				} as Token
+				if (this.useFileCache) {
+					this.sendToFileCache({
 						audience: audienceType,
 						token,
 						clientId: clientIdToUse,
 					})
-					return this.addBearer(token.access_token)
+				}
+				this.sendToMemoryCache({
+					audience: audienceType,
+					token,
+					clientId: clientIdToUse,
 				})
-		)
+				return this.addBearer(token.access_token)
+			})
+			.catch((e) => {
+				const clean = TokenRequestError.from(
+					e,
+					`Error requesting token for Client Id ${clientIdToUse}`,
+					[clientSecretToUse.reveal()]
+				)
+				this.log.error(`Error requesting OAuth token: ${clean.message}`)
+				throw clean
+			})
 	}
 
 	private sendToMemoryCache({

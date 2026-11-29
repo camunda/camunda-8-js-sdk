@@ -1,0 +1,207 @@
+import { sanitizeSensitiveString } from '../../lib/CamundaSupportLogger'
+
+/**
+ * The only error a credential-carrying request (OAuth token request, cookie
+ * login) may throw.
+ *
+ * HTTP client errors keep a reference to the request options, and with them
+ * the request body or URL that holds the credential. This error is built from
+ * an allowlist of fields copied from the original, after sanitising. It has
+ * no `cause` and no reference to the original error, request or response.
+ *
+ * Design: https://github.com/camunda/camunda-8-js-sdk/issues/917 (part 2)
+ */
+export class TokenRequestError extends Error {
+	override readonly name = 'TokenRequestError'
+	/** HTTP status of the response, if there was one. */
+	readonly statusCode?: number
+	/** Error code of a network-level failure, for example ECONNREFUSED. */
+	readonly code?: string
+	/** OAuth `error` field of the response, if it had one. */
+	readonly error?: string
+	/** OAuth `error_description` field of the response, if it had one. */
+	readonly errorDescription?: string
+
+	constructor(
+		message: string,
+		fields: {
+			statusCode?: number
+			code?: string
+			error?: string
+			errorDescription?: string
+			/**
+			 * Credential values sent in the request. A server can echo them back
+			 * in its error text, and they have no recognisable shape, so every
+			 * retained string is scrubbed of them (raw and URL-encoded forms).
+			 */
+			redact?: readonly (string | undefined)[]
+		} = {}
+	) {
+		const scrub = redactor(fields.redact)
+		super(scrub(message))
+		const clean = (v?: string) =>
+			v === undefined ? undefined : sanitizeSensitiveString(scrub(String(v)))
+		this.statusCode = fields.statusCode
+		this.code = clean(fields.code)
+		this.error = clean(fields.error)
+		this.errorDescription = clean(fields.errorDescription)
+	}
+
+	/**
+	 * Builds an error from an OAuth error body (RFC 6749 section 5.2) that came
+	 * back with a success status. The server-supplied fields are scrubbed of
+	 * credential values before they are sanitised: a sanitiser rewrite inside a
+	 * secret would leave a fragment that no longer matches a needle.
+	 */
+	static fromOAuthError(
+		prefix: string,
+		body: { error?: unknown; error_description?: unknown },
+		redact: readonly (string | undefined)[] = []
+	): TokenRequestError {
+		const scrub = redactor(redact)
+		const clean = (v: unknown) => sanitizeSensitiveString(scrub(String(v)))
+		return new TokenRequestError(
+			`${prefix}: ${clean(body.error)} - ${clean(body.error_description)}`,
+			{
+				error: body.error === undefined ? undefined : String(body.error),
+				errorDescription:
+					body.error_description === undefined
+						? undefined
+						: String(body.error_description),
+				redact,
+			}
+		)
+	}
+
+	/**
+	 * Builds a clean error from whatever the request threw. Reads only the
+	 * fields listed here; everything else on the original is dropped.
+	 */
+	static from(
+		e: unknown,
+		context: string,
+		redact: readonly (string | undefined)[] = []
+	): TokenRequestError {
+		if (e instanceof TokenRequestError) {
+			// Errors thrown inside the boundary are already clean; add the
+			// context (for example the client id) and keep their fields.
+			return e.message.startsWith(context)
+				? e
+				: new TokenRequestError(`${context}: ${e.message}`, {
+						statusCode: e.statusCode,
+						code: e.code,
+						error: e.error,
+						errorDescription: e.errorDescription,
+						redact,
+					})
+		}
+		const original = (e ?? {}) as {
+			message?: unknown
+			code?: unknown
+			statusCode?: unknown
+			response?: { statusCode?: unknown; body?: unknown }
+		}
+		const statusCode = asNumber(
+			original.response?.statusCode ?? original.statusCode
+		)
+		const code =
+			typeof original.code === 'string' &&
+			/^[A-Z][A-Z0-9_]+$/.test(original.code)
+				? original.code
+				: undefined
+		// Redact before any sanitising or truncation: a cut or rewrite inside a
+		// secret would leave a fragment that no longer matches a needle.
+		const scrub = redactor(redact)
+		const { error, errorDescription } = oauthError(
+			original.response?.body,
+			scrub
+		)
+		const reason =
+			statusCode !== undefined
+				? `HTTP ${statusCode}${
+						error ? ` ${sanitizeSensitiveString(error)}` : ''
+					}${
+						errorDescription
+							? `: ${sanitizeSensitiveString(errorDescription)}`
+							: ''
+					}`
+				: code ??
+					(e instanceof Error && e.name === 'SyntaxError'
+						? 'response is not valid JSON'
+						: e instanceof Error
+							? sanitizeSensitiveString(firstLine(scrub(e.message)))
+							: 'unknown error')
+		return new TokenRequestError(`${context}: ${reason}`, {
+			statusCode,
+			code,
+			error,
+			errorDescription,
+			redact,
+		})
+	}
+}
+
+/**
+ * Every form in which a credential sent in a request can come back: raw,
+ * URL-encoded and form-encoded. Longest first, so a raw value is not
+ * half-replaced inside its encoded form.
+ */
+export function secretForms(
+	secrets: readonly (string | undefined)[] = []
+): string[] {
+	const needles = new Set<string>()
+	for (const s of secrets) {
+		if (!s) continue
+		needles.add(s)
+		needles.add(encodeURIComponent(s))
+		needles.add(new URLSearchParams({ x: s }).toString().slice(2))
+	}
+	return [...needles].sort((a, b) => b.length - a.length)
+}
+
+/** True if `text` contains any form of any of the secrets. */
+export function containsSecret(
+	text: string,
+	secrets: readonly (string | undefined)[]
+): boolean {
+	return secretForms(secrets).some((n) => text.includes(n))
+}
+
+function redactor(secrets: readonly (string | undefined)[] = []) {
+	const list = secretForms(secrets)
+	return (text: string) => list.reduce((t, n) => t.split(n).join('***'), text)
+}
+
+function asNumber(v: unknown) {
+	return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined
+}
+
+function firstLine(s: string) {
+	return s.split('\n')[0].slice(0, 200)
+}
+
+/** Reads only the standard OAuth error fields (RFC 6749 section 5.2) from a response body. */
+function oauthError(
+	body: unknown,
+	scrub: (text: string) => string
+): {
+	error?: string
+	errorDescription?: string
+} {
+	if (typeof body !== 'string' || body.length === 0) {
+		return {}
+	}
+	try {
+		const parsed = JSON.parse(body) as Record<string, unknown>
+		const pick = (k: string) =>
+			typeof parsed?.[k] === 'string'
+				? firstLine(scrub(parsed[k] as string))
+				: undefined
+		return {
+			error: pick('error'),
+			errorDescription: pick('error_description'),
+		}
+	} catch {
+		return {}
+	}
+}
