@@ -228,3 +228,26 @@ describe.skipIf(skipOnWindows)(
 		})
 	}
 )
+
+describe.skipIf(skipOnWindows)(
+	'clearCacheDir through a symlinked cache dir',
+	() => {
+		it('removes cached tokens from the resolved target, keeping unrelated files', async () => {
+			const target = makeTmpDir('c8-clear-target-')
+			const parent = makeTmpDir('c8-clear-parent-')
+			const alias = path.join(parent, 'cache')
+			fs.symlinkSync(target, alias)
+			fs.writeFileSync(path.join(target, 'oauth-token-abc.json'), '{}', {
+				mode: 0o600,
+			})
+			fs.writeFileSync(path.join(target, 'unrelated.txt'), 'keep')
+			const { OAuthProvider } = await import('../../oauth/lib/OAuthProvider')
+			OAuthProvider.clearCacheDir(alias)
+			expect(fs.existsSync(alias)).toBe(false)
+			expect(fs.existsSync(path.join(target, 'oauth-token-abc.json'))).toBe(
+				false
+			)
+			expect(fs.existsSync(path.join(target, 'unrelated.txt'))).toBe(true)
+		})
+	}
+)

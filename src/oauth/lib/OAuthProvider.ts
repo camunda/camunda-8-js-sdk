@@ -102,7 +102,22 @@ export class OAuthProvider implements IHeadersProvider {
 	 */
 	public static clearCacheDir(dir?: string) {
 		const cacheDir = dir ?? OAuthProvider.defaultTokenCache
-		if (fs.existsSync(cacheDir)) {
+		// A symlinked cache dir is resolved by providers, so they keep using the
+		// target after the link is gone. Remove the cached tokens from the target
+		// too (only our token files: the target may hold unrelated data).
+		try {
+			if (fs.lstatSync(cacheDir).isSymbolicLink()) {
+				const target = fs.realpathSync(cacheDir)
+				for (const file of fs.readdirSync(target)) {
+					if (file.startsWith('oauth-token-') && file.endsWith('.json')) {
+						fs.rmSync(path.join(target, file), { force: true })
+					}
+				}
+			}
+		} catch {
+			// Missing or dangling link: nothing cached to clear.
+		}
+		if (fs.existsSync(cacheDir) || isSymlink(cacheDir)) {
 			fs.rmSync(cacheDir, {
 				recursive: true,
 				force: true,
