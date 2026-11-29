@@ -245,25 +245,34 @@ describe('token disk cache: concurrent writers', () => {
 		}
 	})
 
-	it('never deletes a rejected file, so a replacement written at any time survives', async () => {
+	it('never deletes a rejected file, and reads a valid replacement even on a reused inode', async () => {
 		const OAuthProvider = await loadProvider()
 		const dir = makeTmpDir()
-		const file = path.join(dir, 'oauth-token-cid-ZEEBE.json')
-		plant(file, '{not json')
-		const staleIno = fs.statSync(file).ino
-		const unlink = vi.spyOn(fs, 'unlinkSync')
-		const o = make(OAuthProvider, 'http://127.0.0.1:1', dir)
-		// Rejecting the matching inode leaves the file in place: a concurrent
-		// writer may rename a fresh token in right after any check.
-		o.discardCacheFile(file, 'test', staleIno)
-		expect(fs.readFileSync(file, 'utf8')).toBe('{not json')
-		// A replacement published after the rejection is read normally.
-		const tmp = `${file}.other.tmp`
-		plant(tmp, '{"fresh":true}')
-		fs.renameSync(tmp, file)
-		o.discardCacheFile(file, 'test', staleIno)
-		expect(fs.readFileSync(file, 'utf8')).toBe('{"fresh":true}')
-		expect(unlink.mock.calls.filter((c) => c[0] === file)).toEqual([])
+		const server = startTokenServer()
+		try {
+			const file = path.join(dir, 'oauth-token-cid-ZEEBE.json')
+			plant(file, '{not json')
+			const unlink = vi.spyOn(fs, 'unlinkSync')
+			const o = make(OAuthProvider, server.url, dir)
+			o.useFileCache = true
+			vi.spyOn(o, 'sendToFileCache').mockImplementation(() => undefined)
+			await o.getHeaders('ZEEBE')
+			o.flushMemoryCache()
+			expect(server.count()).toBe(1)
+			expect(fs.readFileSync(file, 'utf8')).toBe('{not json')
+			expect(unlink.mock.calls.filter((c) => c[0] === file)).toEqual([])
+			// Overwrite in place: same inode, new valid contents. It must be
+			// read, not skipped as the rejected file.
+			const ino = fs.statSync(file).ino
+			const access_token = jwt.sign({ r: 1 }, 'secret', { expiresIn: 3600 })
+			fs.writeFileSync(file, JSON.stringify({ access_token }))
+			expect(fs.statSync(file).ino).toBe(ino)
+			const headers = await o.getHeaders('ZEEBE')
+			expect(headers.authorization).toBe(`Bearer ${access_token}`)
+			expect(server.count()).toBe(1)
+		} finally {
+			await server.close()
+		}
 	})
 
 	it('skips a rejected file without re-warning until a write replaces it', async () => {

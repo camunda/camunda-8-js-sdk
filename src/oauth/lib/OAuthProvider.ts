@@ -1,4 +1,4 @@
-import { pbkdf2Sync, randomUUID } from 'crypto'
+import { createHash, pbkdf2Sync, randomUUID } from 'crypto'
 import * as fs from 'fs'
 import * as os from 'os'
 import path from 'path'
@@ -74,12 +74,14 @@ export class OAuthProvider implements IHeadersProvider {
 	readonly #clientSecret: Secret | undefined
 	private useFileCache: boolean
 	/**
-	 * Cache files this instance rejected, by path, with the inode it read.
+	 * Cache files this instance rejected, by path, with a SHA-256 fingerprint
+	 * of the contents it read (undefined when the read itself failed).
 	 * A rejected file is never deleted: another process may publish a fresh
-	 * token (atomic rename, new inode) at any moment, and a delete could
-	 * remove it. The next write replaces the bad file instead.
+	 * token (atomic rename) at any moment, and a delete could remove it. The
+	 * file is skipped only while its contents are unchanged; inodes are not
+	 * used because a replacement file can reuse a freed inode.
 	 */
-	private rejectedCacheFiles = new Map<string, number | undefined>()
+	private rejectedCacheFiles = new Map<string, string | undefined>()
 	public tokenCache: { [key: string]: Token } = {}
 	private failed = false
 	private failureCount = 0
@@ -190,10 +192,12 @@ export class OAuthProvider implements IHeadersProvider {
 			)
 		}
 
-		if (!(
-			(!!this.clientId && !!this.#clientSecret) ||
-			(!!this.consoleClientId && !!this.#consoleClientSecret)
-		)) {
+		if (
+			!(
+				(!!this.clientId && !!this.#clientSecret) ||
+				(!!this.consoleClientId && !!this.#consoleClientSecret)
+			)
+		) {
 			throw new Error('You need to supply both a client ID and a client secret')
 		}
 		this.rest = GetCustomCertificateBuffer(config).then(
@@ -713,9 +717,9 @@ export class OAuthProvider implements IHeadersProvider {
 			trace(`No file cached token for ${audience} found`)
 			return null
 		}
-		// Inode of the file we read, so the read path can skip a file it
-		// already rejected until an atomic write replaces it.
-		let readIno: number | undefined
+		// Fingerprint of the contents we read, so the read path can skip a
+		// file it already rejected until its contents change.
+		let readFingerprint: string | undefined
 		try {
 			trace(`Reading file cached token for ${audience}`)
 			// Refuses symlinks and files owned by another user, and ignores an
@@ -728,10 +732,10 @@ export class OAuthProvider implements IHeadersProvider {
 				)
 				return null
 			}
-			readIno = read.ino
+			readFingerprint = createHash('sha256').update(read.data).digest('hex')
 			if (
 				this.rejectedCacheFiles.has(tokenFileName) &&
-				this.rejectedCacheFiles.get(tokenFileName) === readIno
+				this.rejectedCacheFiles.get(tokenFileName) === readFingerprint
 			) {
 				// Already rejected; still waiting for a write to replace it.
 				return null
@@ -746,7 +750,7 @@ export class OAuthProvider implements IHeadersProvider {
 				this.discardCacheFile(
 					tokenFileName,
 					`Unrecognised token cache file format for audience ${audience}`,
-					readIno
+					readFingerprint
 				)
 				return null
 			}
@@ -766,7 +770,7 @@ export class OAuthProvider implements IHeadersProvider {
 			this.discardCacheFile(
 				tokenFileName,
 				`Failed to read token from file cache for audience ${audience}`,
-				readIno
+				readFingerprint
 			)
 			return null
 		}
@@ -898,21 +902,21 @@ export class OAuthProvider implements IHeadersProvider {
 	/**
 	 * Rejects an unusable cache file. It is not deleted: between any check and
 	 * an unlink, another process could rename a fresh token into place, and the
-	 * unlink would remove it. Instead the inode is remembered, so this instance
-	 * skips that file (without re-warning) until a write replaces it with a new
-	 * inode via atomic rename.
+	 * unlink would remove it. Instead a fingerprint of its contents is
+	 * remembered, so this instance skips that file (without re-warning) until
+	 * its contents change.
 	 */
-	private discardCacheFile(file: string, reason: string, expectedIno?: number) {
+	private discardCacheFile(file: string, reason: string, fingerprint?: string) {
 		if (
 			this.rejectedCacheFiles.has(file) &&
-			this.rejectedCacheFiles.get(file) === expectedIno
+			this.rejectedCacheFiles.get(file) === fingerprint
 		) {
 			return
 		}
 		this.log.warn(
 			`${reason}. Ignoring cache file ${file} until it is replaced.`
 		)
-		this.rejectedCacheFiles.set(file, expectedIno)
+		this.rejectedCacheFiles.set(file, fingerprint)
 	}
 
 	/**
