@@ -47,7 +47,16 @@ export class TokenRequestError extends Error {
 	 */
 	static from(e: unknown, context: string): TokenRequestError {
 		if (e instanceof TokenRequestError) {
-			return e
+			// Errors thrown inside the boundary are already clean; add the
+			// context (for example the client id) and keep their fields.
+			return e.message.startsWith(context)
+				? e
+				: new TokenRequestError(`${context}: ${e.message}`, {
+						statusCode: e.statusCode,
+						code: e.code,
+						error: e.error,
+						errorDescription: e.errorDescription,
+					})
 		}
 		const original = (e ?? {}) as {
 			message?: unknown
@@ -77,7 +86,7 @@ export class TokenRequestError extends Error {
 					(e instanceof Error && e.name === 'SyntaxError'
 						? 'response is not valid JSON'
 						: e instanceof Error
-							? firstLine(e.message)
+							? sanitizeSensitiveString(firstLine(e.message))
 							: 'unknown error')
 		return new TokenRequestError(`${context}: ${reason}`, {
 			statusCode,
