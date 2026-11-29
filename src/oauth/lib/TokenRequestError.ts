@@ -40,7 +40,7 @@ export class TokenRequestError extends Error {
 		const scrub = redactor(fields.redact)
 		super(scrub(message))
 		const clean = (v?: string) =>
-			v === undefined ? undefined : scrub(sanitizeSensitiveString(String(v)))
+			v === undefined ? undefined : sanitizeSensitiveString(scrub(String(v)))
 		this.statusCode = fields.statusCode
 		this.code = clean(fields.code)
 		this.error = clean(fields.error)
@@ -83,7 +83,13 @@ export class TokenRequestError extends Error {
 			/^[A-Z][A-Z0-9_]+$/.test(original.code)
 				? original.code
 				: undefined
-		const { error, errorDescription } = oauthError(original.response?.body)
+		// Redact before any sanitising or truncation: a cut or rewrite inside a
+		// secret would leave a fragment that no longer matches a needle.
+		const scrub = redactor(redact)
+		const { error, errorDescription } = oauthError(
+			original.response?.body,
+			scrub
+		)
 		const reason =
 			statusCode !== undefined
 				? `HTTP ${statusCode}${
@@ -97,7 +103,7 @@ export class TokenRequestError extends Error {
 					(e instanceof Error && e.name === 'SyntaxError'
 						? 'response is not valid JSON'
 						: e instanceof Error
-							? sanitizeSensitiveString(firstLine(e.message))
+							? sanitizeSensitiveString(firstLine(scrub(e.message)))
 							: 'unknown error')
 		return new TokenRequestError(`${context}: ${reason}`, {
 			statusCode,
@@ -131,7 +137,10 @@ function firstLine(s: string) {
 }
 
 /** Reads only the standard OAuth error fields (RFC 6749 section 5.2) from a response body. */
-function oauthError(body: unknown): {
+function oauthError(
+	body: unknown,
+	scrub: (text: string) => string
+): {
 	error?: string
 	errorDescription?: string
 } {
@@ -142,7 +151,7 @@ function oauthError(body: unknown): {
 		const parsed = JSON.parse(body) as Record<string, unknown>
 		const pick = (k: string) =>
 			typeof parsed?.[k] === 'string'
-				? firstLine(parsed[k] as string)
+				? firstLine(scrub(parsed[k] as string))
 				: undefined
 		return {
 			error: pick('error'),

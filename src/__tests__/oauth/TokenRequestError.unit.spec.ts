@@ -32,4 +32,31 @@ describe('TokenRequestError.from', () => {
 		const once = TokenRequestError.from(new Error('x'), ctx)
 		expect(TokenRequestError.from(once, ctx)).toBe(once)
 	})
+
+	test.each(['error', 'error_description'])(
+		'redacts a secret in %s that straddles the 200-char truncation',
+		(field) => {
+			const secret = 'opaque-pw-ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+			const body = JSON.stringify({ [field]: 'x'.repeat(190) + secret })
+			const clean = TokenRequestError.from(
+				{ response: { statusCode: 400, body } },
+				'ctx',
+				[secret]
+			)
+			const fragment = secret.slice(0, 10)
+			expect(clean.message).not.toContain(fragment)
+			expect(clean.error ?? '').not.toContain(fragment)
+			expect(clean.errorDescription ?? '').not.toContain(fragment)
+		}
+	)
+
+	test('redacts a secret straddling the truncation of a non-HTTP message', () => {
+		const secret = 'opaque-pw-ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+		const clean = TokenRequestError.from(
+			new Error('x'.repeat(190) + secret),
+			'ctx',
+			[secret]
+		)
+		expect(clean.message).not.toContain(secret.slice(0, 10))
+	})
 })
