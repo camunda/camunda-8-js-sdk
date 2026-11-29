@@ -294,4 +294,40 @@ describe('GrpcClient support log', () => {
 			logger.filepath = saved.filepath
 		}
 	})
+
+	it('redacts the message and details of a stream error in the support log', async () => {
+		const logFile = path.join(
+			fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-')),
+			'camunda-support.log'
+		)
+		const logger = CamundaSupportLogger.getInstance() as unknown as {
+			enabled: boolean
+			filepath: string
+		}
+		const saved = { enabled: logger.enabled, filepath: logger.filepath }
+		logger.enabled = true
+		logger.filepath = logFile
+		try {
+			const { client } = grpcClient(async () => ({}))
+			const stream = Object.assign(new EventEmitter(), {
+				destroy: vi.fn(),
+				cancel: vi.fn(),
+			})
+			;(client.client as unknown as Underlying).activateJobs = () => stream
+			await (client as unknown as Callable).activateJobsStream({})
+			stream.emit(
+				'error',
+				Object.assign(new Error(`13 INTERNAL: ${LEAKY_MESSAGE}`), {
+					code: 13,
+					details: LEAKY_MESSAGE,
+				})
+			)
+			const written = fs.readFileSync(logFile, 'utf8')
+			expect(written).toContain('activateJobsStream error emitted by stream')
+			expect(written).not.toContain(SECRET)
+		} finally {
+			logger.enabled = saved.enabled
+			logger.filepath = saved.filepath
+		}
+	})
 })
