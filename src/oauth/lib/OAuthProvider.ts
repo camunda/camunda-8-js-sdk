@@ -550,13 +550,11 @@ export class OAuthProvider implements IHeadersProvider {
 					[
 						['scope', 'string'],
 						['token_type', 'string'],
-						['expires_in', 'number'],
 					] as const
 				).find(([k, type]) => {
 					const v = (t as Record<string, unknown>)[k]
 					if (v === undefined) return false
 					if (typeof v !== type) return true
-					if (type === 'number') return !Number.isFinite(v)
 					return !!secretValue && (v as string).includes(secretValue)
 				})
 				if (badField) {
@@ -564,12 +562,33 @@ export class OAuthProvider implements IHeadersProvider {
 						`Failed to get token: invalid ${badField[0]} in token response`
 					)
 				}
+				// expires_in may be a number or a string of digits (e.g. Entra ID v1
+				// returns "3599"); normalise to a number, reject anything else.
+				const rawExpiresIn: unknown = (t as Record<string, unknown>).expires_in
+				let expiresIn: number | undefined
+				if (rawExpiresIn === undefined) {
+					expiresIn = undefined
+				} else if (
+					typeof rawExpiresIn === 'number' &&
+					Number.isFinite(rawExpiresIn)
+				) {
+					expiresIn = rawExpiresIn
+				} else if (
+					typeof rawExpiresIn === 'string' &&
+					/^\d+$/.test(rawExpiresIn)
+				) {
+					expiresIn = Number(rawExpiresIn)
+				} else {
+					throw new TokenRequestError(
+						'Failed to get token: invalid expires_in in token response'
+					)
+				}
 				// Copy only the declared Token fields: arbitrary response properties
 				// (e.g. an echoed request body) must not reach the caches.
 				const token = {
 					access_token: t.access_token,
 					scope: t.scope,
-					expires_in: t.expires_in,
+					expires_in: expiresIn,
 					token_type: t.token_type,
 					audience: audienceType,
 				} as Token
