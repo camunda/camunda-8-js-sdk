@@ -604,8 +604,13 @@ export class GrpcClient extends EventEmitter {
 				metadata.add(key, value)
 			})
 		}
-		supportLogger.log(`gRPC Client - getAuthToken - metadata:`)
-		supportLogger.log(metadata)
+		// Header values come from the headers provider and can be credentials
+		// under any name, so log only the names.
+		supportLogger.log(
+			`gRPC Client - getAuthToken - metadata keys: ${Object.keys(
+				metadata.getMap()
+			).join(', ')}`
+		)
 		return metadata
 	}
 

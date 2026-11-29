@@ -6,6 +6,8 @@
  * See https://github.com/camunda/camunda-8-js-sdk/issues/914
  */
 import { EventEmitter } from 'events'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 import chalk from 'chalk'
@@ -14,7 +16,10 @@ import { Duration } from 'typed-duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CamundaEnvironmentConfigurator } from '../../lib/Configuration'
-import { sanitizeSensitiveString } from '../../lib/CamundaSupportLogger'
+import {
+	CamundaSupportLogger,
+	sanitizeSensitiveString,
+} from '../../lib/CamundaSupportLogger'
 import type { IHeadersProvider } from '../../oauth'
 import type { ZeebeGrpcClient } from '../../zeebe'
 import { GrpcClient, MiddlewareSignals } from '../../zeebe/lib/GrpcClient'
@@ -201,5 +206,43 @@ describe('ZBWorkerBase error paths redact credentials', () => {
 		expect(debugLines.join('\n')).toContain('Stream error')
 		expect(debugLines.join('\n')).not.toContain(SECRET)
 		await w.close()
+	})
+})
+
+describe('GrpcClient support log', () => {
+	it('does not write auth headers from the headers provider to the support log', async () => {
+		const logFile = path.join(
+			fs.mkdtempSync(path.join(os.tmpdir(), 'support-log-')),
+			'camunda-support.log'
+		)
+		const logger = CamundaSupportLogger.getInstance() as unknown as {
+			enabled: boolean
+			filepath: string
+		}
+		const saved = { enabled: logger.enabled, filepath: logger.filepath }
+		logger.enabled = true
+		logger.filepath = logFile
+		try {
+			const { client } = grpcClient(async () => ({
+				authorization: `Bearer ${SECRET}-bearer`,
+				'x-custom-auth': `${SECRET}-custom`,
+			}))
+			;(client.client as unknown as Underlying).topology = (
+				_req: unknown,
+				_md: unknown,
+				cb: unknown
+			) => (cb as (e: unknown, r: unknown) => void)(null, {})
+
+			await (client as unknown as Callable).topologySync({})
+
+			const written = fs.readFileSync(logFile, 'utf8')
+			expect(written).toContain(
+				'metadata keys: user-agent, authorization, x-custom-auth'
+			)
+			expect(written).not.toContain(SECRET)
+		} finally {
+			logger.enabled = saved.enabled
+			logger.filepath = saved.filepath
+		}
 	})
 })
