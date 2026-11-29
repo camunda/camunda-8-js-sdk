@@ -209,6 +209,55 @@ describe('ZBWorkerBase error paths redact credentials', () => {
 	})
 })
 
+describe('ZBWorkerBase job completion', () => {
+	it('a failed job completion is redacted in the debug log and still rejects unchanged', async () => {
+		const original = new Error(LEAKY_MESSAGE)
+		const logDebug = vi.fn()
+		const grpc = Object.assign(new EventEmitter(), {
+			activateJobsStream: vi.fn(),
+			topologySync: vi.fn(async () => undefined),
+			close: vi.fn(async () => undefined),
+		})
+		const w = new ZBWorker<never, never, never>({
+			grpcClient: grpc as unknown as ZB.ZBGrpc,
+			id: 'redaction-worker',
+			taskType: 'redaction-task',
+			options: {
+				pollInterval: Duration.hours.of(1),
+				longPoll: Duration.seconds.of(30),
+				timeout: Duration.seconds.of(60),
+				CAMUNDA_JOB_WORKER_MAX_BACKOFF_MS: 10_000,
+			},
+			idColor: chalk.white,
+			zbClient: {
+				failJob: vi.fn(),
+				completeJob: vi.fn(() => Promise.reject(original)),
+				cancelProcessInstance: vi.fn(),
+			} as unknown as ZeebeGrpcClient,
+			log: {
+				logDebug,
+				logInfo: vi.fn(),
+				logError: vi.fn(),
+			} as unknown as StatefulLogInterceptor,
+			taskHandler: vi.fn() as ZB.ZBWorkerTaskHandler<never, never, never>,
+			tenantIds: undefined,
+		})
+
+		await expect(
+			(
+				w as unknown as {
+					completeJob: (key: string, vars?: object) => Promise<unknown>
+				}
+			).completeJob('42', {})
+		).rejects.toBe(original)
+
+		const logged = logDebug.mock.calls.map((c) => String(c[0])).join('\n')
+		expect(logged).toContain('Completing job 42 for redaction-task threw')
+		expect(logged).not.toContain(SECRET)
+		await w.close()
+	})
+})
+
 describe('GrpcClient support log', () => {
 	it('does not write auth headers from the headers provider to the support log', async () => {
 		const logFile = path.join(
