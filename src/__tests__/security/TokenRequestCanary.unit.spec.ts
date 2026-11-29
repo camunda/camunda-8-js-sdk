@@ -286,6 +286,77 @@ describe('token request failure paths do not leak the client secret', () => {
 		expect(captured.join('\n')).not.toContain(prefix)
 	})
 
+	const jwt = (payload: object) =>
+		[
+			Buffer.from('{"alg":"none"}').toString('base64url'),
+			Buffer.from(JSON.stringify(payload)).toString('base64url'),
+			'sig',
+		].join('.')
+
+	const echoSecret =
+		(make: (sent: string) => object): Handler =>
+		(req, res) => {
+			let body = ''
+			req.on('data', (c) => (body += c))
+			req.on('end', () => {
+				const sent = new URLSearchParams(body).get('client_secret') ?? ''
+				res.setHeader('content-type', 'application/json')
+				res.end(JSON.stringify(make(sent)))
+			})
+		}
+
+	it.each([false, true])(
+		'HTTP 200 with an invalid JWT echoing the secret (disk cache disabled: %s)',
+		async (diskOff) => {
+			const s = secret()
+			const url = await listen(
+				echoSecret((sent) => ({
+					// Payload is not valid JSON, so the parser error may quote it.
+					access_token: [
+						Buffer.from('{"alg":"none"}').toString('base64url'),
+						Buffer.from(`{"x":${sent}`).toString('base64url'),
+						'sig',
+					].join('.'),
+				}))
+			)
+			const p = new OAuthProvider({
+				config: {
+					CAMUNDA_OAUTH_URL: url,
+					ZEEBE_CLIENT_ID: 'canary-client',
+					ZEEBE_CLIENT_SECRET: s,
+					CAMUNDA_ZEEBE_OAUTH_AUDIENCE: 'aud',
+					CAMUNDA_OAUTH_FAIL_ON_ERROR: true,
+					CAMUNDA_TOKEN_CACHE_DIR: cacheDir,
+					CAMUNDA_TOKEN_DISK_CACHE_DISABLE: diskOff,
+					CAMUNDA_LOG_LEVEL: 'debug',
+				},
+			})
+			const errors = await failures(p)
+			assertNoCanary(s, errors)
+			expect((errors[0] as Error).message).toContain('not a valid JWT')
+		}
+	)
+
+	it('HTTP 200 success with an extra echoed field does not cache it', async () => {
+		const s = secret()
+		const url = await listen(
+			echoSecret((sent) => ({
+				access_token: jwt({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+				token_type: 'Bearer',
+				expires_in: 3600,
+				echo: sent,
+			}))
+		)
+		const p = provider(url, s)
+		await p.getHeaders('ZEEBE')
+		// Let the async file-cache write land.
+		await new Promise((r) => setTimeout(r, 100))
+		assertNoCanary(s, [])
+		expect(
+			util.inspect(p, { depth: Infinity, showHidden: true })
+		).not.toContain(s)
+	})
+
 	it('errors keep the status code so callers can still branch on it', async () => {
 		const url = await listen(echoBody(401))
 		const [e] = await failures(provider(url, secret()))

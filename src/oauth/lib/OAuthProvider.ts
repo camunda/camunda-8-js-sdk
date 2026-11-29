@@ -519,7 +519,24 @@ export class OAuthProvider implements IHeadersProvider {
 						'Failed to get token: no access_token in response'
 					)
 				}
-				const token = { ...(t as Token), audience: audienceType }
+				// Validate the JWT here with a fixed diagnostic: a jwt-decode parser
+				// error can quote fragments of the payload, which may echo credentials.
+				try {
+					jwtDecode(t.access_token)
+				} catch {
+					throw new TokenRequestError(
+						'Failed to get token: access_token is not a valid JWT'
+					)
+				}
+				// Copy only the declared Token fields: arbitrary response properties
+				// (e.g. an echoed request body) must not reach the caches.
+				const token = {
+					access_token: t.access_token,
+					scope: t.scope,
+					expires_in: t.expires_in,
+					token_type: t.token_type,
+					audience: audienceType,
+				} as Token
 				if (this.useFileCache) {
 					this.sendToFileCache({
 						audience: audienceType,
