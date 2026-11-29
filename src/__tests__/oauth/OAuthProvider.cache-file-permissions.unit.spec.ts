@@ -187,7 +187,7 @@ describe.skipIf(skipOnWindows)(
 			}
 		})
 
-		it('tightens permissions on a pre-existing world-readable token file', async () => {
+		it('replaces a pre-existing world-readable token file instead of reusing it', async () => {
 			const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
 				// eslint-disable-next-line @typescript-eslint/no-explicit-any
 				OAuthProvider: any
@@ -219,13 +219,23 @@ describe.skipIf(skipOnWindows)(
 						CAMUNDA_TOKEN_CACHE_DIR: cacheDir,
 					},
 				})
-				await o.getHeaders('ZEEBE')
+				// Anyone could have read the stale token, so it is not reused.
+				const headers = await o.getHeaders('ZEEBE')
+				expect(headers.authorization).not.toBe('Bearer stale')
 				await waitForFile(stale)
+				const deadline = Date.now() + 2000
+				while (
+					fs.readFileSync(stale, 'utf8').includes('"stale"') &&
+					Date.now() < deadline
+				) {
+					await new Promise((r) => setTimeout(r, 25))
+				}
 
+				expect(fs.readFileSync(stale, 'utf8')).not.toContain('"stale"')
 				const mode = fs.statSync(stale).mode
 				expect(
 					mode & 0o077,
-					`pre-existing token file must be tightened (mode=${(
+					`replacement token file must be private (mode=${(
 						mode & 0o777
 					).toString(8)})`
 				).toBe(0)

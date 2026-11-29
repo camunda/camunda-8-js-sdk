@@ -2,10 +2,11 @@ import crypto from 'crypto'
 import fs from 'fs'
 import http from 'http'
 import { AddressInfo } from 'net'
+import os from 'os'
 import path from 'path'
 
 import jwt from 'jsonwebtoken'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { EnvironmentSetup } from '../../lib/EnvironmentSetup'
 
@@ -25,9 +26,20 @@ type TestOAuthProvider = {
  */
 
 describe('OAuthProvider SaaS persistent 401 tarpit', () => {
+	// Private (0700) cache dir: the cache refuses a directory under a
+	// group-writable ancestor, so don't depend on HOME or the checkout.
+	let cacheDir: string
 	beforeEach(() => {
 		vi.resetModules()
 		EnvironmentSetup.wipeEnv()
+		cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'c8-oauth-401-'))
+		fs.chmodSync(cacheDir, 0o700)
+		process.env.CAMUNDA_TOKEN_CACHE_DIR = cacheDir
+	})
+
+	afterEach(() => {
+		delete process.env.CAMUNDA_TOKEN_CACHE_DIR
+		fs.rmSync(cacheDir, { recursive: true, force: true })
 	})
 
 	it('creates persistent tarpit on first SaaS 401 and short-circuits subsequent requests', async () => {
