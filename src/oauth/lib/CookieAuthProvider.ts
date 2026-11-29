@@ -73,7 +73,9 @@ export class CookieAuthProvider implements IHeadersProvider {
 				)
 				.then((response) => response.headers['set-cookie']?.[0].split(';')[0])
 				.catch((e) => {
-					throw TokenRequestError.from(e, 'Error logging in with cookie auth')
+					throw TokenRequestError.from(e, 'Error logging in with cookie auth', [
+						revealSecret(this.#password),
+					])
 				})
 		}
 		return { cookie: this.cookie! }

@@ -514,7 +514,11 @@ export class OAuthProvider implements IHeadersProvider {
 						`Failed to get token: ${sanitizeSensitiveString(
 							String(t.error)
 						)} - ${sanitizeSensitiveString(String(t.error_description))}`,
-						{ error: t.error, errorDescription: t.error_description }
+						{
+							error: t.error,
+							errorDescription: t.error_description,
+							redact: [clientSecretToUse.reveal()],
+						}
 					)
 				}
 				if (t.access_token === undefined) {
@@ -543,7 +547,8 @@ export class OAuthProvider implements IHeadersProvider {
 			.catch((e) => {
 				const clean = TokenRequestError.from(
 					e,
-					`Error requesting token for Client Id ${clientIdToUse}`
+					`Error requesting token for Client Id ${clientIdToUse}`,
+					[clientSecretToUse.reveal()]
 				)
 				this.log.error(`Error requesting OAuth token: ${clean.message}`)
 				throw clean

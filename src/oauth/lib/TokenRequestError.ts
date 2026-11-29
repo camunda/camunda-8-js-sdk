@@ -29,12 +29,18 @@ export class TokenRequestError extends Error {
 			code?: string
 			error?: string
 			errorDescription?: string
+			/**
+			 * Credential values sent in the request. A server can echo them back
+			 * in its error text, and they have no recognisable shape, so every
+			 * retained string is scrubbed of them (raw and URL-encoded forms).
+			 */
+			redact?: readonly (string | undefined)[]
 		} = {}
 	) {
-		// Callers pass only text they wrote or sanitised; see from().
-		super(message)
+		const scrub = redactor(fields.redact)
+		super(scrub(message))
 		const clean = (v?: string) =>
-			v === undefined ? undefined : sanitizeSensitiveString(String(v))
+			v === undefined ? undefined : scrub(sanitizeSensitiveString(String(v)))
 		this.statusCode = fields.statusCode
 		this.code = clean(fields.code)
 		this.error = clean(fields.error)
@@ -45,7 +51,11 @@ export class TokenRequestError extends Error {
 	 * Builds a clean error from whatever the request threw. Reads only the
 	 * fields listed here; everything else on the original is dropped.
 	 */
-	static from(e: unknown, context: string): TokenRequestError {
+	static from(
+		e: unknown,
+		context: string,
+		redact: readonly (string | undefined)[] = []
+	): TokenRequestError {
 		if (e instanceof TokenRequestError) {
 			// Errors thrown inside the boundary are already clean; add the
 			// context (for example the client id) and keep their fields.
@@ -56,6 +66,7 @@ export class TokenRequestError extends Error {
 						code: e.code,
 						error: e.error,
 						errorDescription: e.errorDescription,
+						redact,
 					})
 		}
 		const original = (e ?? {}) as {
@@ -93,8 +104,22 @@ export class TokenRequestError extends Error {
 			code,
 			error,
 			errorDescription,
+			redact,
 		})
 	}
+}
+
+function redactor(secrets: readonly (string | undefined)[] = []) {
+	const needles = new Set<string>()
+	for (const s of secrets) {
+		if (!s) continue
+		needles.add(s)
+		needles.add(encodeURIComponent(s))
+		needles.add(new URLSearchParams({ x: s }).toString().slice(2))
+	}
+	// Longest first, so a raw value is not half-replaced inside its encoded form.
+	const list = [...needles].sort((a, b) => b.length - a.length)
+	return (text: string) => list.reduce((t, n) => t.split(n).join('***'), text)
 }
 
 function asNumber(v: unknown) {

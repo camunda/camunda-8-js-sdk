@@ -115,7 +115,7 @@ beforeEach(() => {
 		return true
 	})
 	debug.enable('*')
-	debug.log = capture
+	vi.spyOn(debug, 'log').mockImplementation(capture)
 })
 
 afterEach(async () => {
@@ -238,6 +238,36 @@ describe('token request failure paths do not leak the client secret', () => {
 		assertNoCanary(s, await failures(provider(url, s)))
 	})
 
+	it.each([200, 400, 401, 500])(
+		'HTTP %i with the secret echoed into error and error_description',
+		async (status) => {
+			// Includes characters that URL-encode, so the encoded form is echoed too.
+			const s = `${secret()} +&/=`
+			const url = await listen((req, res) => {
+				let body = ''
+				req.on('data', (c) => (body += c))
+				req.on('end', () => {
+					const sent = new URLSearchParams(body).get('client_secret') ?? ''
+					res.statusCode = status
+					res.setHeader('content-type', 'application/json')
+					res.end(
+						JSON.stringify({
+							error: `bad ${sent}`,
+							error_description: `Invalid credential ${sent} ${encodeURIComponent(
+								sent
+							)}`,
+						})
+					)
+				})
+			})
+			const errors = await failures(provider(url, s))
+			assertNoCanary(s, errors)
+			const e = errors[0] as { error?: string; errorDescription?: string }
+			expect(e.errorDescription).toContain('Invalid credential ***')
+			expect(e.error).toBe('bad ***')
+		}
+	)
+
 	it('errors keep the status code so callers can still branch on it', async () => {
 		const url = await listen(echoBody(401))
 		const [e] = await failures(provider(url, secret()))
@@ -255,7 +285,13 @@ describe('cookie login does not leak the password', () => {
 			req.on('data', (c) => (seenBody += c))
 			req.on('end', () => {
 				res.statusCode = 401
-				res.end(`bad login for ${req.url} ${seenBody}`)
+				res.setHeader('content-type', 'application/json')
+				res.end(
+					JSON.stringify({
+						error: `bad login for ${req.url} ${seenBody}`,
+						error_description: `Invalid credential ${password}`,
+					})
+				)
 			})
 		})
 		const p = new CookieAuthProvider({
