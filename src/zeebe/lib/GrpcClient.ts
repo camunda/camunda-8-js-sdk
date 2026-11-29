@@ -179,7 +179,14 @@ export class GrpcClient extends EventEmitter {
 			protoPath,
 			service,
 			useTLS,
-			customSSL,
+			// Never log key material: record only which mTLS parts are present.
+			customSSL: customSSL
+				? {
+						rootCerts: !!customSSL.rootCerts,
+						privateKey: !!customSSL.privateKey,
+						certChain: !!customSSL.certChain,
+					}
+				: undefined,
 		})
 		this.config = config
 		this.userAgentString = createUserAgentString(config)
@@ -219,7 +226,7 @@ export class GrpcClient extends EventEmitter {
 				)
 			: credentials.createInsecure()
 		debug('useTLS:', useTLS)
-		debug('channelCredentials:', channelCredentials)
+		// Never log channelCredentials: with mTLS it holds private key bytes.
 		// Options documented here: https://github.com/grpc/grpc/blob/master/include/grpc/impl/codegen/grpc_types.h
 		this.client = new proto[service](host, channelCredentials, {
 			/**

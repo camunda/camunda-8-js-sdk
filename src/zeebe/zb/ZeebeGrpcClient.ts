@@ -12,7 +12,7 @@ import {
 	CamundaEnvironmentConfigurator,
 	CamundaPlatform8Configuration,
 	constructOAuthProvider,
-	DeepPartial,
+	CamundaConfigurationInput,
 	GetCustomCertificateBuffer,
 	LosslessDto,
 	losslessStringify,
@@ -141,13 +141,14 @@ export class ZeebeGrpcClient extends TypedEmitter<
 	private oAuthProvider: IHeadersProvider
 	private useTLS: boolean
 	private stdout: ZBCustomLogger
-	private customSSL?: CustomSSL
+	// Runtime-private (ES #field) so key material is not exposed by inspecting the client.
+	#customSSL?: CustomSSL
 	private tenantId?: string
 	private config: CamundaPlatform8Configuration
 	private streamWorker?: ZBStreamWorker
 
 	constructor(options?: {
-		config?: DeepPartial<CamundaPlatform8Configuration>
+		config?: CamundaConfigurationInput
 		oAuthProvider?: IHeadersProvider
 	}) {
 		super()
@@ -264,8 +265,7 @@ export class ZeebeGrpcClient extends TypedEmitter<
 				rootCerts: rootCerts ? Buffer.from(rootCerts) : undefined,
 			}
 
-			this.customSSL = customSSL
-			this.options.customSSL = customSSL
+			this.#customSSL = customSSL
 
 			const { grpcClient, log } = this.constructGrpcClient({
 				grpcConfig: {
@@ -1555,7 +1555,7 @@ export class ZeebeGrpcClient extends TypedEmitter<
 				connectionTolerance: Duration.milliseconds.from(
 					this.connectionTolerance
 				),
-				customSSL: this.customSSL,
+				customSSL: this.#customSSL,
 				host: this.gatewayAddress,
 				loglevel: this.loglevel,
 				namespace: grpcConfig.namespace,
