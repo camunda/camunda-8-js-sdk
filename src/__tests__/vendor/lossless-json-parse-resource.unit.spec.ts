@@ -88,13 +88,16 @@ describe('vendored lossless-json parse resource usage', () => {
 				Array.from({ length: len / 50 }, () => `${'z'.repeat(49)}\t`).join('')
 			)
 			vendoredParse(text) // warm up
-			const start = process.hrtime.bigint()
-			for (let i = 0; i < 5; i++) vendoredParse(text)
-			return Number(process.hrtime.bigint() - start)
+			const samples = Array.from({ length: 3 }, () => {
+				const start = process.hrtime.bigint()
+				for (let i = 0; i < 5; i++) vendoredParse(text)
+				return Number(process.hrtime.bigint() - start)
+			})
+			return Math.min(...samples)
 		}
-		const small = time(200_000)
+		const small = time(100_000)
 		const large = time(400_000)
-		// 2x input should take about 2x time; allow 3x (and some slack) to avoid flakiness.
-		expect(large).toBeLessThan(small * 3 + 5_000_000)
+		// 4x input should take about 4x time; quadratic scaling is about 16x.
+		expect(large).toBeLessThan(small * 8 + 5_000_000)
 	})
 })
