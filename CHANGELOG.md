@@ -1,3 +1,10 @@
+# [8.9.0-alpha.24](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.23...v8.9.0-alpha.24) (2026-11-29)
+
+
+### Bug Fixes
+
+* **security:** redact worker auth errors before logging ([#916](https://github.com/camunda/camunda-8-js-sdk/issues/916)) ([d3c9e9d](https://github.com/camunda/camunda-8-js-sdk/commit/d3c9e9d5cf2a36e5d66d30d44ee0413372ad2f13)), closes [#914](https://github.com/camunda/camunda-8-js-sdk/issues/914)
+
 # [8.9.0-alpha.23](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.22...v8.9.0-alpha.23) (2026-11-27)
 
 
