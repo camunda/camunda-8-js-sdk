@@ -1,13 +1,14 @@
 import { randomUUID } from 'crypto'
 import util from 'util'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { CamundaEnvironmentConfigurator } from '../../lib/Configuration'
 import { EnvironmentSetup } from '../../lib/EnvironmentSetup'
 import {
 	SECRET_CONFIG_KEYS,
 	Secret,
+	fingerprintSecretConfig,
 	revealSecret,
 	toSecret,
 } from '../../lib/Secret'
@@ -180,4 +181,76 @@ describe('auth providers', () => {
 		})
 		expectNoCanary(provider, password)
 	})
+})
+
+describe('Secret review fixes (PR #918)', () => {
+	const CANARY = `canary-${randomUUID()}`
+
+	it('CamundaEnvironmentVariables does not expose plaintext credentials', async () => {
+		const prev = process.env.ZEEBE_CLIENT_SECRET
+		process.env.ZEEBE_CLIENT_SECRET = CANARY
+		try {
+			vi.resetModules()
+			const { CamundaEnvironmentVariables } = await import(
+				'../../lib/Configuration'
+			)
+			expect(JSON.stringify(CamundaEnvironmentVariables)).not.toContain(CANARY)
+			expect(
+				util.inspect(CamundaEnvironmentVariables, { depth: 5 })
+			).not.toContain(CANARY)
+		} finally {
+			if (prev === undefined) delete process.env.ZEEBE_CLIENT_SECRET
+			else process.env.ZEEBE_CLIENT_SECRET = prev
+			vi.resetModules()
+		}
+	})
+
+	it.each([
+		['string', (s: string) => s],
+		['Secret', (s: string) => new Secret(s)],
+	])(
+		'fingerprintSecretConfig distinguishes %s credentials without leaking them',
+		(_, wrap) => {
+			const key = (v: string) =>
+				JSON.stringify(
+					fingerprintSecretConfig({ ZEEBE_CLIENT_SECRET: wrap(v) })
+				)
+			const a = key(`a-${CANARY}`)
+			const b = key(`b-${CANARY}`)
+			expect(a).not.toEqual(b)
+			expect(a).toEqual(key(`a-${CANARY}`))
+			expect(a + b).not.toContain(CANARY)
+		}
+	)
+
+	it('string and Secret forms of one credential share a cache identity', () => {
+		expect(
+			JSON.stringify(fingerprintSecretConfig({ ZEEBE_CLIENT_SECRET: CANARY }))
+		).toEqual(
+			JSON.stringify(
+				fingerprintSecretConfig({ ZEEBE_CLIENT_SECRET: new Secret(CANARY) })
+			)
+		)
+	})
+
+	it('an explicit empty BASIC password is not restored from the environment', async () => {
+		const prev = process.env.CAMUNDA_BASIC_AUTH_PASSWORD
+		process.env.CAMUNDA_BASIC_AUTH_PASSWORD = CANARY
+		try {
+			vi.resetModules()
+			const { Camunda8 } = await import('../../c8')
+			expect(
+				() =>
+					new Camunda8({
+						CAMUNDA_AUTH_STRATEGY: 'BASIC',
+						CAMUNDA_BASIC_AUTH_USERNAME: 'demo',
+						CAMUNDA_BASIC_AUTH_PASSWORD: '',
+					})
+			).toThrow(/CAMUNDA_BASIC_AUTH_PASSWORD/)
+		} finally {
+			if (prev === undefined) delete process.env.CAMUNDA_BASIC_AUTH_PASSWORD
+			else process.env.CAMUNDA_BASIC_AUTH_PASSWORD = prev
+			vi.resetModules()
+		}
+	}, 30_000)
 })

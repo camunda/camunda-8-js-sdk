@@ -1,3 +1,5 @@
+import { createHmac, randomBytes } from 'crypto'
+
 /**
  * An opaque holder for a credential (client secret, password, bearer token).
  *
@@ -71,7 +73,9 @@ export type SecretConfigKey = (typeof SECRET_CONFIG_KEYS)[number]
 export function wrapSecretConfig<T extends object>(config: T): T {
 	const out = { ...config } as Record<string, unknown>
 	for (const key of SECRET_CONFIG_KEYS) {
-		if (key in out) {
+		// An explicit empty string is kept as-is (it holds no credential), so a
+		// later merge with the environment cannot restore a value the caller cleared.
+		if (key in out && out[key] !== '') {
 			out[key] = toSecret(out[key] as string | Secret | undefined)
 		}
 	}
@@ -88,4 +92,35 @@ export function revealSecret(value: string | Secret | undefined | null) {
 		return value.reveal()
 	}
 	return value ?? undefined
+}
+
+const FINGERPRINT_KEY = randomBytes(32)
+
+/**
+ * Returns a non-reversible, per-process fingerprint of a credential (either
+ * form), for use in cache identities. Equal credentials give equal
+ * fingerprints; the plain value cannot be recovered from it.
+ */
+export function secretFingerprint(value: string | Secret | undefined | null) {
+	if (value === undefined || value === null) {
+		return undefined
+	}
+	const plain = value instanceof Secret ? value.reveal() : String(value)
+	return `hmac:${createHmac('sha256', FINGERPRINT_KEY)
+		.update(plain)
+		.digest('hex')}`
+}
+
+/**
+ * Returns a shallow copy of `config` with every credential key replaced by
+ * its {@link secretFingerprint}, for use as a cache key.
+ */
+export function fingerprintSecretConfig<T extends object>(config: T) {
+	const out = { ...config } as Record<string, unknown>
+	for (const key of SECRET_CONFIG_KEYS) {
+		if (key in out) {
+			out[key] = secretFingerprint(out[key] as string | Secret | undefined)
+		}
+	}
+	return out
 }
