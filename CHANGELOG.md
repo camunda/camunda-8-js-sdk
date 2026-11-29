@@ -1,3 +1,10 @@
+# [8.9.0-alpha.25](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.24...v8.9.0-alpha.25) (2026-11-29)
+
+
+### Features
+
+* hold credentials in an opaque Secret type ([#918](https://github.com/camunda/camunda-8-js-sdk/issues/918)) ([d775ce6](https://github.com/camunda/camunda-8-js-sdk/commit/d775ce6d8d05a793dec228f0ae391faf64705324)), closes [#private](https://github.com/camunda/camunda-8-js-sdk/issues/private)
+
 # [8.9.0-alpha.24](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.23...v8.9.0-alpha.24) (2026-11-29)
 
 
