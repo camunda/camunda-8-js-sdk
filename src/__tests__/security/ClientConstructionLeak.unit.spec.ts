@@ -101,9 +101,15 @@ describe('client construction does not leak credentials', () => {
 		)
 		const keyPem = fs.readFileSync(keyPath, 'utf8')
 		// A distinctive slice of the base64 key body, plus its raw bytes in hex
-		// (how util.inspect renders Buffers).
+		// (how util.inspect renders Buffers). util.inspect prints only the first
+		// 50 Buffer bytes by default, so sample key-body bytes inside that window
+		// (just past the "-----BEGIN ... KEY-----\n" header line).
 		const b64 = keyPem.split('\n').filter((l) => l && !l.startsWith('-----'))[3]
-		const hex = Buffer.from(keyPem).subarray(200, 232).toString('hex')
+		const bodyStart = keyPem.indexOf('\n') + 1
+		expect(bodyStart + 16).toBeLessThanOrEqual(50)
+		const hex = Buffer.from(keyPem)
+			.subarray(bodyStart, bodyStart + 16)
+			.toString('hex')
 		const hexSpaced = hex.match(/../g)!.join(' ')
 		const out: string[] = []
 		debug.enable('*')
