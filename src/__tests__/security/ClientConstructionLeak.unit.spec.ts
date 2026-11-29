@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process'
 import { randomUUID } from 'crypto'
 import fs from 'fs'
 import os from 'os'
@@ -64,6 +65,70 @@ describe('client construction does not leak credentials', () => {
 			)
 			const rendered = util.inspect(zbc, { depth: 6, showHidden: true })
 			expect(rendered).not.toContain(secret)
+			expect(JSON.stringify(Object.keys(zbc))).not.toContain('customSSL')
+			expect(
+				(zbc as unknown as { options: Record<string, unknown> }).options
+					.customSSL
+			).toBeUndefined()
+		} finally {
+			await zbc.close()
+			fs.rmSync(dir, { recursive: true, force: true })
+		}
+	})
+
+	it('ZeebeGrpcClient over TLS does not leak mTLS key in logs or inspection', async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zbtls-'))
+		const keyPath = path.join(dir, 'key.pem')
+		const certPath = path.join(dir, 'cert.pem')
+		execFileSync(
+			'openssl',
+			[
+				'req',
+				'-x509',
+				'-newkey',
+				'rsa:2048',
+				'-nodes',
+				'-days',
+				'1',
+				'-subj',
+				'/CN=localhost',
+				'-keyout',
+				keyPath,
+				'-out',
+				certPath,
+			],
+			{ stdio: 'ignore' }
+		)
+		const keyPem = fs.readFileSync(keyPath, 'utf8')
+		// A distinctive slice of the base64 key body, plus its raw bytes in hex
+		// (how util.inspect renders Buffers).
+		const b64 = keyPem.split('\n').filter((l) => l && !l.startsWith('-----'))[3]
+		const hex = Buffer.from(keyPem).subarray(200, 232).toString('hex')
+		const hexSpaced = hex.match(/../g)!.join(' ')
+		const out: string[] = []
+		debug.enable('*')
+		debug.log = (...args: unknown[]) =>
+			out.push(args.map((a) => util.inspect(a, { depth: 10 })).join(' '))
+		const zbc = new ZeebeGrpcClient({
+			config: {
+				CAMUNDA_AUTH_STRATEGY: 'NONE',
+				ZEEBE_GRPC_ADDRESS: 'grpcs://localhost:1',
+				CAMUNDA_CUSTOM_PRIVATE_KEY_PATH: keyPath,
+				CAMUNDA_CUSTOM_CERT_CHAIN_PATH: certPath,
+				CAMUNDA_CUSTOM_ROOT_CERT_PATH: certPath,
+				zeebeGrpcSettings: { ZEEBE_GRPC_CLIENT_RETRY: false },
+			},
+		})
+		try {
+			await (zbc as unknown as { grpc: Promise<unknown> }).grpc.catch(
+				() => undefined
+			)
+			debug.disable()
+			const rendered =
+				out.join('\n') + util.inspect(zbc, { depth: 6, showHidden: true })
+			expect(rendered).not.toContain(b64)
+			expect(rendered).not.toContain(hex)
+			expect(rendered).not.toContain(hexSpaced)
 			expect(JSON.stringify(Object.keys(zbc))).not.toContain('customSSL')
 			expect(
 				(zbc as unknown as { options: Record<string, unknown> }).options

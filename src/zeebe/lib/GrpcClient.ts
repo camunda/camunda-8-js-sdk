@@ -324,7 +324,7 @@ export class GrpcClient extends EventEmitter {
 				)
 			: credentials.createInsecure()
 		debug('useTLS:', useTLS)
-		debug('channelCredentials:', channelCredentials)
+		// Never log channelCredentials: with mTLS it holds private key bytes.
 		// Options documented here: https://github.com/grpc/grpc/blob/master/include/grpc/impl/codegen/grpc_types.h
 		this.client = new proto[service](host, channelCredentials, {
 			...buildGrpcChannelOptions(this.config.zeebeGrpcSettings),
