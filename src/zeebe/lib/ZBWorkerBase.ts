@@ -8,7 +8,10 @@ import { Duration, MaybeTimeDuration } from 'typed-duration'
 
 import { LosslessDto } from '../../lib'
 import { ZeebeGrpcClient } from '../zb/ZeebeGrpcClient'
-import { errorForLogging } from '../../lib/CamundaSupportLogger'
+import {
+	errorForLogging,
+	sanitizeSensitiveString,
+} from '../../lib/CamundaSupportLogger'
 
 import {
 	ConnectionStatusEvent,
@@ -426,7 +429,9 @@ You should call only one job action method in the worker handler. This is a bug 
 			})
 			.catch((e) => {
 				this.logger.logDebug(
-					`Completing job ${jobKey} for ${this.taskType} threw ${e.message}`
+					`Completing job ${jobKey} for ${
+						this.taskType
+					} threw ${sanitizeSensitiveString(String(e?.message))}`
 				)
 				throw e
 			})
