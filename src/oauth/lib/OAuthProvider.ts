@@ -21,10 +21,7 @@ import {
 } from '../../lib'
 import { Secret, revealSecret, toSecret } from '../../lib/Secret'
 import { IHeadersProvider, Token, TokenError } from '../index'
-import {
-	errorForLogging,
-	sanitizeSensitiveString,
-} from '../../lib/CamundaSupportLogger'
+import { errorForLogging } from '../../lib/CamundaSupportLogger'
 
 import { HeadersPromise, TokenGrantAudienceType } from './IHeadersProvider'
 import { TokenRequestError } from './TokenRequestError'
@@ -510,16 +507,9 @@ export class OAuthProvider implements IHeadersProvider {
 				const isTokenError = (t: unknown): t is TokenError =>
 					!!(t as TokenError).error
 				if (isTokenError(t)) {
-					throw new TokenRequestError(
-						`Failed to get token: ${sanitizeSensitiveString(
-							String(t.error)
-						)} - ${sanitizeSensitiveString(String(t.error_description))}`,
-						{
-							error: t.error,
-							errorDescription: t.error_description,
-							redact: [clientSecretToUse.reveal()],
-						}
-					)
+					throw TokenRequestError.fromOAuthError('Failed to get token', t, [
+						clientSecretToUse.reveal(),
+					])
 				}
 				if (t.access_token === undefined) {
 					this.log.error(

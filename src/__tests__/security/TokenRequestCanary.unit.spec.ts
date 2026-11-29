@@ -268,6 +268,24 @@ describe('token request failure paths do not leak the client secret', () => {
 		}
 	)
 
+	it('HTTP 200 OAuth error echoing a sanitiser-matching secret leaves no fragment', async () => {
+		const prefix = secret()
+		const s = `${prefix}/password=hidden`
+		const url = await listen((req, res) => {
+			let body = ''
+			req.on('data', (c) => (body += c))
+			req.on('end', () => {
+				const sent = new URLSearchParams(body).get('client_secret') ?? ''
+				res.setHeader('content-type', 'application/json')
+				res.end(JSON.stringify({ error: sent, error_description: sent }))
+			})
+		})
+		const errors = await failures(provider(url, s))
+		assertNoCanary(s, errors)
+		expect(renderError(errors[0])).not.toContain(prefix)
+		expect(captured.join('\n')).not.toContain(prefix)
+	})
+
 	it('errors keep the status code so callers can still branch on it', async () => {
 		const url = await listen(echoBody(401))
 		const [e] = await failures(provider(url, secret()))

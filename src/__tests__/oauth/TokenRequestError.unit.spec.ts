@@ -59,4 +59,35 @@ describe('TokenRequestError.from', () => {
 		)
 		expect(clean.message).not.toContain(secret.slice(0, 10))
 	})
+
+	test.each([
+		'CANARY-prefix/password=hidden',
+		'CANARY-prefix Authorization: x',
+		'CANARY-prefix Bearer abc.def',
+	])('redacts a sanitiser-matching secret %s before sanitising', (secret) => {
+		const fragment = 'CANARY-prefix'
+		const viaCtor = new TokenRequestError(`Failed: ${secret} - ${secret}`, {
+			error: secret,
+			errorDescription: secret,
+			redact: [secret],
+		})
+		const viaFrom = TokenRequestError.from(
+			{
+				response: {
+					statusCode: 400,
+					body: JSON.stringify({ error: secret, error_description: secret }),
+				},
+			},
+			'ctx',
+			[secret]
+		)
+		const viaMessage = TokenRequestError.from(new Error(secret), 'ctx', [
+			secret,
+		])
+		for (const e of [viaCtor, viaFrom, viaMessage]) {
+			expect(e.message).not.toContain(fragment)
+			expect(e.error ?? '').not.toContain(fragment)
+			expect(e.errorDescription ?? '').not.toContain(fragment)
+		}
+	})
 })

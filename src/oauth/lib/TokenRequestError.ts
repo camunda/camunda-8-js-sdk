@@ -48,6 +48,32 @@ export class TokenRequestError extends Error {
 	}
 
 	/**
+	 * Builds an error from an OAuth error body (RFC 6749 section 5.2) that came
+	 * back with a success status. The server-supplied fields are scrubbed of
+	 * credential values before they are sanitised: a sanitiser rewrite inside a
+	 * secret would leave a fragment that no longer matches a needle.
+	 */
+	static fromOAuthError(
+		prefix: string,
+		body: { error?: unknown; error_description?: unknown },
+		redact: readonly (string | undefined)[] = []
+	): TokenRequestError {
+		const scrub = redactor(redact)
+		const clean = (v: unknown) => sanitizeSensitiveString(scrub(String(v)))
+		return new TokenRequestError(
+			`${prefix}: ${clean(body.error)} - ${clean(body.error_description)}`,
+			{
+				error: body.error === undefined ? undefined : String(body.error),
+				errorDescription:
+					body.error_description === undefined
+						? undefined
+						: String(body.error_description),
+				redact,
+			}
+		)
+	}
+
+	/**
 	 * Builds a clean error from whatever the request threw. Reads only the
 	 * fields listed here; everything else on the original is dropped.
 	 */
