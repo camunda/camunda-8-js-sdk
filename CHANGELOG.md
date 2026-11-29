@@ -1,3 +1,10 @@
+# [8.9.0-alpha.29](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.28...v8.9.0-alpha.29) (2026-11-29)
+
+
+### Bug Fixes
+
+* **oauth:** make token disk cache robust to old files, long names and write failures ([#928](https://github.com/camunda/camunda-8-js-sdk/issues/928)) ([f980651](https://github.com/camunda/camunda-8-js-sdk/commit/f980651c3714d7d514072201ff5cabd01e97dc93))
+
 # [8.9.0-alpha.28](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.27...v8.9.0-alpha.28) (2026-11-29)
 
 
