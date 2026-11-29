@@ -1,3 +1,10 @@
+# [8.9.0-alpha.26](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.25...v8.9.0-alpha.26) (2026-11-29)
+
+
+### Bug Fixes
+
+* keep credentials inside the token request boundary ([#919](https://github.com/camunda/camunda-8-js-sdk/issues/919)) ([7e3848f](https://github.com/camunda/camunda-8-js-sdk/commit/7e3848f7c0bf7cc7aba6515383a82ce63401e0c2))
+
 # [8.9.0-alpha.25](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.24...v8.9.0-alpha.25) (2026-11-29)
 
 
