@@ -143,8 +143,10 @@ export type SecureRead =
 /**
  * Read a cache file only if it is a regular file owned by the current user.
  * A symlink is refused (O_NOFOLLOW). An own file with group/other bits, as
- * written by older SDK versions, is deleted and refused: its token may have
- * been copied or replaced while it was exposed.
+ * written by older SDK versions, is refused: its token may have been copied
+ * or replaced while it was exposed. It is not deleted here (another worker may
+ * have replaced it since); it stays on disk until the next successful secure
+ * write replaces it.
  */
 export function readSecureFile(file: string): SecureRead {
 	let fd: number
