@@ -1,4 +1,4 @@
-import { pbkdf2Sync, randomUUID } from 'crypto'
+import { createHash, pbkdf2Sync, randomUUID } from 'crypto'
 import * as fs from 'fs'
 import * as os from 'os'
 import path from 'path'
@@ -73,6 +73,15 @@ export class OAuthProvider implements IHeadersProvider {
 	private clientId: string | undefined
 	readonly #clientSecret: Secret | undefined
 	private useFileCache: boolean
+	/**
+	 * Cache files this instance rejected, by path, with a SHA-256 fingerprint
+	 * of the contents it read (undefined when the read itself failed).
+	 * A rejected file is never deleted: another process may publish a fresh
+	 * token (atomic rename) at any moment, and a delete could remove it. The
+	 * file is skipped only while its contents are unchanged; inodes are not
+	 * used because a replacement file can reuse a freed inode.
+	 */
+	private rejectedCacheFiles = new Map<string, string | undefined>()
 	public tokenCache: { [key: string]: Token } = {}
 	private failed = false
 	private failureCount = 0
@@ -683,7 +692,13 @@ export class OAuthProvider implements IHeadersProvider {
 			// Keeping this in the code base to help with debugging
 			// trace(`Caching token in memory: ${JSON.stringify(decoded, null, 2)}`)
 			trace(`Caching token for ${audience} in memory. Expiry: ${decoded.exp}`)
-			this.tokenCache[key] = { ...token, expiry: decoded.exp ?? 0 }
+			// A missing or non-numeric `exp` is treated as already expired, so it
+			// can never make isExpired() compare against NaN.
+			const exp: unknown = decoded.exp
+			this.tokenCache[key] = {
+				...token,
+				expiry: typeof exp === 'number' && Number.isFinite(exp) ? exp : 0,
+			}
 		} catch (e) {
 			const err = e as Error
 			this.log.error(`Failed to cache token in memory for audience ${audience}`)
@@ -702,6 +717,9 @@ export class OAuthProvider implements IHeadersProvider {
 			trace(`No file cached token for ${audience} found`)
 			return null
 		}
+		// Fingerprint of the contents we read, so the read path can skip a
+		// file it already rejected until its contents change.
+		let readFingerprint: string | undefined
 		try {
 			trace(`Reading file cached token for ${audience}`)
 			// Refuses symlinks and files owned by another user, and ignores an
@@ -714,7 +732,29 @@ export class OAuthProvider implements IHeadersProvider {
 				)
 				return null
 			}
-			token = JSON.parse(read.data)
+			readFingerprint = createHash('sha256').update(read.data).digest('hex')
+			if (
+				this.rejectedCacheFiles.has(tokenFileName) &&
+				this.rejectedCacheFiles.get(tokenFileName) === readFingerprint
+			) {
+				// Already rejected; still waiting for a write to replace it.
+				return null
+			}
+			const normalised = OAuthProvider.normaliseCachedToken(
+				JSON.parse(read.data)
+			)
+			if (!normalised) {
+				// Written by an incompatible (older or newer) SDK version, or
+				// corrupt. Reject it (the file is kept) and skip it until a fresh
+				// token write replaces it.
+				this.discardCacheFile(
+					tokenFileName,
+					`Unrecognised token cache file format for audience ${audience}`,
+					readFingerprint
+				)
+				return null
+			}
+			token = normalised
 			trace(`Retrieved token from file cache`)
 			if (this.isExpired(token)) {
 				trace(`File cached token is expired`)
@@ -727,10 +767,11 @@ export class OAuthProvider implements IHeadersProvider {
 			trace(
 				`Failed to read token from file cache for audience ${audience}: ${err.message}`
 			)
-			this.log.warn(
-				`Failed to read token from file cache for audience ${audience}. Ignoring cache entry.`
+			this.discardCacheFile(
+				tokenFileName,
+				`Failed to read token from file cache for audience ${audience}`,
+				readFingerprint
 			)
-			this.log.warn(errorForLogging(err))
 			return null
 		}
 	}
@@ -744,6 +785,9 @@ export class OAuthProvider implements IHeadersProvider {
 		token: Token
 		clientId: string
 	}) {
+		if (!this.useFileCache) {
+			return
+		}
 		const file = this.getCachedTokenFileName(clientId, audience)
 		let decoded: { exp?: number }
 		try {
@@ -768,10 +812,12 @@ export class OAuthProvider implements IHeadersProvider {
 					expiry: decoded.exp ?? 0,
 				})
 			)
+			this.rejectedCacheFiles.delete(file)
 			trace(`Wrote OAuth token to file ${file}`)
 		} catch (e) {
-			this.log.error(`Error writing OAuth token to file ${file}`)
-			this.log.error(errorForLogging(e))
+			// writeSecureFile already removed its temp file. Switch the disk
+			// cache off rather than failing (and logging) on every token.
+			this.disableFileCache(`Error writing OAuth token to file ${file}`, e)
 		}
 	}
 
@@ -810,8 +856,87 @@ export class OAuthProvider implements IHeadersProvider {
 	}) {
 		const filename = this.getCachedTokenFileName(clientId, audienceType)
 		if (this.useFileCache && fs.existsSync(filename)) {
-			fs.unlinkSync(filename)
+			try {
+				fs.unlinkSync(filename)
+			} catch (e) {
+				this.disableFileCache(`Cannot remove expired token file ${filename}`, e)
+			}
 		}
+	}
+
+	/**
+	 * Accepts token cache files from this and earlier SDK versions. Returns
+	 * null for anything unusable, so the caller discards it.
+	 * Earlier versions may have written no `expiry`, or a string one; in that
+	 * case it is ignored and derived from the JWT.
+	 */
+	private static normaliseCachedToken(parsed: unknown): Token | null {
+		if (!parsed || typeof parsed !== 'object') return null
+		const t = parsed as Omit<Partial<Token>, 'expiry'> & { expiry?: unknown }
+		if (typeof t.access_token !== 'string' || t.access_token.length === 0) {
+			return null
+		}
+		// A JWT's own `exp` is authoritative: it must be a finite number, or the
+		// entry is discarded. The file's `expiry` is only used for opaque
+		// (non-JWT) tokens, and only when it is a finite number. A string or
+		// missing expiry is never trusted, so it can't keep a token alive.
+		// A payload that decodes to a non-object (false, 0, "", null) is not a
+		// valid JWT: reject it rather than falling back to the file's expiry.
+		let decoded: unknown
+		let isJwt = true
+		try {
+			decoded = jwtDecode(t.access_token)
+		} catch {
+			isJwt = false
+		}
+		if (isJwt && (decoded === null || typeof decoded !== 'object')) {
+			return null
+		}
+		const expiry: unknown = isJwt
+			? (decoded as { exp?: unknown }).exp
+			: t.expiry
+		if (typeof expiry !== 'number' || !Number.isFinite(expiry)) return null
+		return { ...(t as Token), expiry }
+	}
+
+	/**
+	 * Rejects an unusable cache file. It is not deleted: between any check and
+	 * an unlink, another process could rename a fresh token into place, and the
+	 * unlink would remove it. Instead a fingerprint of its contents is
+	 * remembered, so this instance skips that file (without re-warning) until
+	 * its contents change.
+	 */
+	private discardCacheFile(file: string, reason: string, fingerprint?: string) {
+		if (
+			this.rejectedCacheFiles.has(file) &&
+			this.rejectedCacheFiles.get(file) === fingerprint
+		) {
+			return
+		}
+		this.log.warn(
+			`${reason}. Ignoring cache file ${file} until it is replaced.`
+		)
+		this.rejectedCacheFiles.set(file, fingerprint)
+	}
+
+	/**
+	 * Falls back to the in-memory cache for the rest of this instance's life.
+	 * Logs once.
+	 */
+	private disableFileCache(reason: string, e?: unknown) {
+		if (!this.useFileCache) return
+		this.useFileCache = false
+		this.log.warn(
+			`${reason}. Disabling the OAuth token disk cache for this client; tokens are cached in memory only.`
+		)
+		if (e) this.log.warn(errorForLogging(e as Error))
+	}
+
+	/**
+	 * Makes a value safe for use in a cache file name. See `fileNamePart`.
+	 */
+	public static safeFileNameComponent(value: string): string {
+		return fileNamePart(value)
 	}
 
 	private getCacheKey = (clientId: string, audience: TokenGrantAudienceType) =>
