@@ -1,3 +1,10 @@
+# [8.9.0-alpha.27](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.26...v8.9.0-alpha.27) (2026-11-29)
+
+
+### Bug Fixes
+
+* redact credentials in gRPC and worker error messages ([#924](https://github.com/camunda/camunda-8-js-sdk/issues/924)) ([8e9f418](https://github.com/camunda/camunda-8-js-sdk/commit/8e9f4180bc9c26a52965472cfecb05753112790b)), closes [#914](https://github.com/camunda/camunda-8-js-sdk/issues/914)
+
 # [8.9.0-alpha.26](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.25...v8.9.0-alpha.26) (2026-11-29)
 
 
