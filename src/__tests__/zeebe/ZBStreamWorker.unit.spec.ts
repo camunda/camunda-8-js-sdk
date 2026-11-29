@@ -2302,7 +2302,8 @@ test.runIf(allowAny([{ deployment: 'unit-test' }]))(
  * handlers, and a rejected activation must not strand buffered jobs.
  */
 const setupBufferedWorker = async (
-	activation: () => Promise<Array<{ key: string }>>
+	activation: () => Promise<Array<{ key: string }>>,
+	retryRandom?: () => number
 ) => {
 	vi.useFakeTimers()
 	const createdStreams: Array<
@@ -2339,6 +2340,7 @@ const setupBufferedWorker = async (
 		pollMaxJobsToActivate: 2,
 		maxJobsActive: 2,
 		pollInterval: 0,
+		...(retryRandom ? { backlogRetry: { random: retryRandom } } : {}),
 	})
 	// Swallow here; tests that care await it explicitly.
 	handlePromise.catch(() => {})
@@ -2535,29 +2537,34 @@ test.runIf(allowAny([{ deployment: 'unit-test' }]))(
  * buffered stream jobs whose activation deadline passed must not be started.
  */
 test.runIf(allowAny([{ deployment: 'unit-test' }]))(
-	'ZBStreamWorker starts buffered stream jobs during a poll retry backoff',
+	'ZBStreamWorker starts buffered stream jobs during a poll retry backoff at both jitter extremes',
 	async () => {
 		try {
-			let rejectPoll: (e: Error) => void = () => {}
-			const ctx = await setupBufferedWorker(
-				() =>
-					new Promise((_, reject) => {
-						rejectPoll = reject
-					})
-			)
-			ctx.zbClient.activateJobs.mockImplementation(() => new Promise(() => {}))
-			ctx.emit('100')
-			expect(ctx.started).toEqual([])
-			rejectPoll(resourceExhausted())
-			await vi.advanceTimersByTimeAsync(0)
-			// No request on the wire: the buffered job uses the idle slot.
-			expect(ctx.started).toEqual(['100'])
-			const callsBefore = ctx.zbClient.activateJobs.mock.calls.length
-			await vi.advanceTimersByTimeAsync(10_000)
-			// The retry recalculates the free capacity (1 of 2 in flight).
-			const retry = ctx.zbClient.activateJobs.mock.calls[callsBefore]
-			expect(retry?.[0].maxJobsToActivate).toBe(1)
-			await ctx.worker.close()
+			for (const retryRandom of [() => 0, () => 1 - Number.EPSILON]) {
+				let rejectPoll: (e: Error) => void = () => {}
+				const ctx = await setupBufferedWorker(
+					() =>
+						new Promise((_, reject) => {
+							rejectPoll = reject
+						}),
+					retryRandom
+				)
+				ctx.zbClient.activateJobs.mockImplementation(
+					() => new Promise(() => {})
+				)
+				ctx.emit('100')
+				expect(ctx.started).toEqual([])
+				const callsBefore = ctx.zbClient.activateJobs.mock.calls.length
+				rejectPoll(resourceExhausted())
+				await vi.advanceTimersByTimeAsync(0)
+				// No request on the wire: the buffered job uses the idle slot.
+				expect(ctx.started).toEqual(['100'])
+				await vi.advanceTimersByTimeAsync(10_000)
+				// The retry recalculates the free capacity (1 of 2 in flight).
+				const retry = ctx.zbClient.activateJobs.mock.calls[callsBefore]
+				expect(retry?.[0].maxJobsToActivate).toBe(1)
+				await ctx.worker.close()
+			}
 		} finally {
 			vi.useRealTimers()
 		}
