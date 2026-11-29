@@ -1,3 +1,10 @@
+# [8.9.0-alpha.28](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.27...v8.9.0-alpha.28) (2026-11-29)
+
+
+### Bug Fixes
+
+* **oauth:** keep the token disk cache away from other local users ([#926](https://github.com/camunda/camunda-8-js-sdk/issues/926)) ([f6f4080](https://github.com/camunda/camunda-8-js-sdk/commit/f6f4080942ac3719efa7a7c892d63d14ba36d856)), closes [#925](https://github.com/camunda/camunda-8-js-sdk/issues/925)
+
 # [8.9.0-alpha.27](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.26...v8.9.0-alpha.27) (2026-11-29)
 
 
