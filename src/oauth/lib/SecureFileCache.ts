@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import fs from 'fs'
 import path from 'path'
 
@@ -137,7 +137,7 @@ export function writeSecureFile(dir: string, name: string, data: string) {
 }
 
 export type SecureRead =
-	| { ok: true; data: string }
+	| { ok: true; data: string; ino: number }
 	| { ok: false; reason: string }
 
 /**
@@ -192,14 +192,30 @@ export function readSecureFile(file: string): SecureRead {
 				}
 			}
 		}
-		return { ok: true, data: fs.readFileSync(fd, 'utf8') }
+		return { ok: true, data: fs.readFileSync(fd, 'utf8'), ino: stat.ino }
 	} finally {
 		fs.closeSync(fd)
 	}
 }
 
-/** Make a value safe to use as part of a cache file name (no path separators). */
-export const fileNamePart = (value: string) => encodeURIComponent(value)
+/**
+ * Makes a value safe for use in a cache file name on Linux, macOS and
+ * Windows: no path separators, no reserved characters. Values that are
+ * already safe and short are kept unchanged, so files written by earlier SDK
+ * versions are still found. Others are replaced by a readable prefix plus a
+ * hash, which keeps the whole file name well under the 255-byte limit.
+ */
+export const fileNamePart = (value: string): string => {
+	const MAX = 64
+	if (/^[A-Za-z0-9._-]*$/.test(value) && value.length <= MAX) {
+		return value
+	}
+	const hash = createHash('sha256').update(value).digest('hex')
+	// The full 64-char digest makes every encoded value longer than MAX, so
+	// it can never equal a value that was passed through unchanged.
+	const prefix = value.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 32)
+	return `${prefix}-${hash}`
+}
 
 /** True if `file` is a symbolic link (dangling or not). */
 export function isSymlink(file: string) {
