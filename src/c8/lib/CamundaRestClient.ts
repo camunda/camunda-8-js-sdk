@@ -243,7 +243,6 @@ export class CamundaRestClient {
 		this.config = config
 		this.log = getLogger(config)
 		this.log.debug(`Using REST API version ${CAMUNDA_REST_API_VERSION}`)
-		trace('options.config', options?.config)
 		trace('config', config)
 		this.oAuthProvider =
 			options?.oAuthProvider ??

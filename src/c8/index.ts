@@ -20,6 +20,7 @@ import { TasklistApiClient } from '../tasklist'
 import { ZeebeGrpcClient } from '../zeebe'
 // Progressive adoption bridge: translate existing SDK config into OCA env-style overrides
 import { translateToOcaEnvOverrides } from '../lib/CamundaClientConfigTranslator'
+import { fingerprintSecretConfig } from '../lib/Secret'
 import {
 	CamundaSupportLogger,
 	errorForLogging,
@@ -164,7 +165,10 @@ export class Camunda8 {
 	 * Creates a deterministic cache key from configuration object
 	 */
 	private createConfigKey(config: Camunda8ClientConfiguration): string {
-		return JSON.stringify(config, Object.keys(config).sort())
+		// Credentials are replaced by a keyed fingerprint: distinct credentials
+		// give distinct keys, and no plain credential is kept in the cache map.
+		const keyed = fingerprintSecretConfig(config)
+		return JSON.stringify(keyed, Object.keys(keyed).sort())
 	}
 
 	/**

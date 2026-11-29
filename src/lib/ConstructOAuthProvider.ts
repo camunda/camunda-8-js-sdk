@@ -5,6 +5,7 @@ import { BasicAuthProvider } from '../oauth/lib/BasicAuthProvider'
 import { BearerAuthProvider } from '../oauth/lib/BearerAuthProvider'
 
 import { CamundaPlatform8Configuration } from './Configuration'
+import { toSecret } from './Secret'
 
 const trace = debug('camunda:oauth')
 
@@ -28,9 +29,11 @@ export function constructOAuthProvider(
 	const explicitFromConstructor = !!options?.explicitFromConstructor
 
 	// Determine if we can safely auto-promote to OAuth
-	const hasAppCreds = !!config.ZEEBE_CLIENT_ID && !!config.ZEEBE_CLIENT_SECRET
+	const hasAppCreds =
+		!!config.ZEEBE_CLIENT_ID && !!toSecret(config.ZEEBE_CLIENT_SECRET)
 	const hasConsoleCreds =
-		!!config.CAMUNDA_CONSOLE_CLIENT_ID && !!config.CAMUNDA_CONSOLE_CLIENT_SECRET
+		!!config.CAMUNDA_CONSOLE_CLIENT_ID &&
+		!!toSecret(config.CAMUNDA_CONSOLE_CLIENT_SECRET)
 	const oauthUrlPresent = !!config.CAMUNDA_OAUTH_URL
 	const oauthNotDisabled = !config.CAMUNDA_OAUTH_DISABLED
 	const canAutoSelectOAuth =
