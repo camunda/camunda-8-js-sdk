@@ -905,3 +905,32 @@ describe('expires_in in the token response', () => {
 		}
 	)
 })
+
+test('rejects a JWT whose exp claim echoes a digits-only client secret', async () => {
+	const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		OAuthProvider: any
+	}
+	const secret = '98765432109'
+	const access_token = jwt.sign({ id: 1, exp: Number(secret) }, 'YOUR_SECRET')
+	const post = vi.fn().mockResolvedValue({
+		statusCode: 200,
+		body: JSON.stringify({ access_token, expires_in: 60 }),
+	})
+	const o = new OAuthProvider({
+		config: {
+			ZEEBE_CLIENT_ID: 'zeebe-id',
+			ZEEBE_CLIENT_SECRET: secret,
+			CAMUNDA_OAUTH_URL: 'https://localhost/oauth/token',
+			CAMUNDA_TOKEN_DISK_CACHE_DISABLE: true,
+			CAMUNDA_OAUTH_FAIL_ON_ERROR: true,
+		},
+	})
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	;(o as any).rest = Promise.resolve({ post })
+	const spy = vi.spyOn(o, 'sendToMemoryCache')
+	await expect(o.getHeaders('ZEEBE')).rejects.toThrow(
+		'invalid access_token in token response'
+	)
+	expect(spy).not.toHaveBeenCalled()
+})

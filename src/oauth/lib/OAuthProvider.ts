@@ -550,7 +550,13 @@ export class OAuthProvider implements IHeadersProvider {
 				// The access_token is cached, written to disk and sent on every
 				// request; jwtDecode does not check the signature segment, so an
 				// echoed secret there would otherwise pass.
-				if (containsSecret(t.access_token, [secretValue])) {
+				// The JWT payload is base64url-encoded, so a raw search of
+				// access_token cannot see a (digits-only) secret echoed as exp; the
+				// decoded exp is logged and cached, so check it too.
+				if (
+					containsSecret(t.access_token, [secretValue]) ||
+					(exp !== undefined && containsSecret(String(exp), [secretValue]))
+				) {
 					throw new TokenRequestError(
 						'Failed to get token: invalid access_token in token response'
 					)
