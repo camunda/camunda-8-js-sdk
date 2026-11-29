@@ -85,7 +85,6 @@ export class OperateApiClient {
 		const config = CamundaEnvironmentConfigurator.mergeConfigWithEnvironment(
 			options?.config ?? {}
 		)
-		trace('options.config', options?.config)
 		trace('config', config)
 		this.oAuthProvider =
 			options?.oAuthProvider ??
