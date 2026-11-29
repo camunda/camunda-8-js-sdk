@@ -190,12 +190,10 @@ export class OAuthProvider implements IHeadersProvider {
 			)
 		}
 
-		if (
-			!(
-				(!!this.clientId && !!this.#clientSecret) ||
-				(!!this.consoleClientId && !!this.#consoleClientSecret)
-			)
-		) {
+		if (!(
+			(!!this.clientId && !!this.#clientSecret) ||
+			(!!this.consoleClientId && !!this.#consoleClientSecret)
+		)) {
 			throw new Error('You need to supply both a client ID and a client secret')
 		}
 		this.rest = GetCustomCertificateBuffer(config).then(
@@ -715,8 +713,8 @@ export class OAuthProvider implements IHeadersProvider {
 			trace(`No file cached token for ${audience} found`)
 			return null
 		}
-		// Inode of the file we read, so a discard can't remove a newer file a
-		// concurrent writer renamed into place meanwhile.
+		// Inode of the file we read, so the read path can skip a file it
+		// already rejected until an atomic write replaces it.
 		let readIno: number | undefined
 		try {
 			trace(`Reading file cached token for ${audience}`)
@@ -743,7 +741,8 @@ export class OAuthProvider implements IHeadersProvider {
 			)
 			if (!normalised) {
 				// Written by an incompatible (older or newer) SDK version, or
-				// corrupt. Discard it once; a fresh token will replace it.
+				// corrupt. Reject it (the file is kept) and skip it until a fresh
+				// token write replaces it.
 				this.discardCacheFile(
 					tokenFileName,
 					`Unrecognised token cache file format for audience ${audience}`,
