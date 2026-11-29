@@ -521,11 +521,47 @@ export class OAuthProvider implements IHeadersProvider {
 				}
 				// Validate the JWT here with a fixed diagnostic: a jwt-decode parser
 				// error can quote fragments of the payload, which may echo credentials.
+				let payload: unknown
 				try {
-					jwtDecode(t.access_token)
+					payload = jwtDecode(t.access_token)
 				} catch {
 					throw new TokenRequestError(
 						'Failed to get token: access_token is not a valid JWT'
+					)
+				}
+				const exp =
+					payload && typeof payload === 'object'
+						? (payload as { exp?: unknown }).exp
+						: null
+				if (
+					payload === null ||
+					typeof payload !== 'object' ||
+					(exp !== undefined &&
+						(typeof exp !== 'number' || !Number.isFinite(exp)))
+				) {
+					throw new TokenRequestError(
+						'Failed to get token: access_token has an invalid exp claim'
+					)
+				}
+				// Declared metadata fields must be scalars of the expected type and
+				// must not echo the client secret; they are logged and cached.
+				const secretValue = clientSecretToUse.reveal()
+				const badField = (
+					[
+						['scope', 'string'],
+						['token_type', 'string'],
+						['expires_in', 'number'],
+					] as const
+				).find(([k, type]) => {
+					const v = (t as Record<string, unknown>)[k]
+					if (v === undefined) return false
+					if (typeof v !== type) return true
+					if (type === 'number') return !Number.isFinite(v)
+					return !!secretValue && (v as string).includes(secretValue)
+				})
+				if (badField) {
+					throw new TokenRequestError(
+						`Failed to get token: invalid ${badField[0]} in token response`
 					)
 				}
 				// Copy only the declared Token fields: arbitrary response properties

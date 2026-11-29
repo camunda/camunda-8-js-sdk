@@ -86,6 +86,24 @@ function filesIn(dir: string): string {
 		.join('\n')
 }
 
+async function waitForCacheFile() {
+	// Poll until the async file-cache write has produced complete token JSON.
+	const deadline = Date.now() + 5000
+	for (;;) {
+		const done = fs.readdirSync(cacheDir).some((f) => {
+			try {
+				return !!JSON.parse(fs.readFileSync(path.join(cacheDir, f), 'utf8'))
+					.access_token
+			} catch {
+				return false
+			}
+		})
+		if (done) return
+		if (Date.now() > deadline) throw new Error('cache file never written')
+		await new Promise((r) => setTimeout(r, 10))
+	}
+}
+
 function assertNoCanary(secret: string, errors: unknown[]) {
 	for (const e of errors) {
 		expect(e).toBeDefined()
@@ -349,13 +367,49 @@ describe('token request failure paths do not leak the client secret', () => {
 		)
 		const p = provider(url, s)
 		await p.getHeaders('ZEEBE')
-		// Let the async file-cache write land.
-		await new Promise((r) => setTimeout(r, 100))
+		await waitForCacheFile()
 		assertNoCanary(s, [])
 		expect(
 			util.inspect(p, { depth: Infinity, showHidden: true })
 		).not.toContain(s)
 	})
+
+	it.each([
+		['credential-valued exp', (sent: string) => ({ exp: sent }), {}],
+		['nested scope echo', () => ({ exp: 9999999999 }), { scope: 'ECHO' }],
+		['string scope echo', () => ({ exp: 9999999999 }), { scope: 'S' }],
+		[
+			'string token_type echo',
+			() => ({ exp: 9999999999 }),
+			{ token_type: 'S' },
+		],
+		[
+			'string expires_in echo',
+			() => ({ exp: 9999999999 }),
+			{ expires_in: 'S' },
+		],
+	])(
+		'HTTP 200 with %s is rejected and not cached',
+		async (_n, claims, meta) => {
+			const s = secret()
+			const url = await listen(
+				echoSecret((sent) => {
+					const m: Record<string, unknown> = {}
+					for (const [k, v] of Object.entries(meta)) {
+						m[k] = v === 'ECHO' ? { echo: sent } : `x ${sent}`
+					}
+					return { access_token: jwt(claims(sent)), ...m }
+				})
+			)
+			const p = provider(url, s)
+			const errors = await failures(p)
+			expect(errors[0]).toBeInstanceOf(Error)
+			assertNoCanary(s, errors)
+			expect(
+				util.inspect(p, { depth: Infinity, showHidden: true })
+			).not.toContain(s)
+		}
+	)
 
 	it('errors keep the status code so callers can still branch on it', async () => {
 		const url = await listen(echoBody(401))
