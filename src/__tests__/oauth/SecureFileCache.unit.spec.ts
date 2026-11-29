@@ -64,4 +64,23 @@ describe.skipIf(skipOnWindows)('SecureFileCache', () => {
 		expect(() => writeSecureFile(dir, 'token', 'data')).toThrow('ENOSPC')
 		expect(fs.readdirSync(dir)).toEqual([])
 	})
+
+	it('refuses a group/other-accessible file without unlinking a fresh replacement (race)', () => {
+		const dir = makeTmpDir()
+		const file = path.join(dir, 'token')
+		fs.writeFileSync(file, 'stale')
+		fs.chmodSync(file, 0o644)
+		const realFstat = fs.fstatSync
+		vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number) => {
+			const stat = realFstat(fd)
+			// Another worker atomically replaces the exposed file after our fstat.
+			writeSecureFile(dir, 'token', 'fresh')
+			return stat
+		}) as typeof fs.fstatSync)
+		const read = readSecureFile(file)
+		expect(read.ok).toBe(false)
+		vi.restoreAllMocks()
+		expect(fs.readFileSync(file, 'utf8')).toBe('fresh')
+		expect(fs.statSync(file).mode & 0o077).toBe(0)
+	})
 })

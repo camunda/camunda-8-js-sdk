@@ -178,17 +178,15 @@ export function readSecureFile(file: string): SecureRead {
 			if (stat.mode & GROUP_OTHER) {
 				// Tightening the mode cannot undo what already happened: if it was
 				// writable, another user may have planted their token; if readable,
-				// they may have copied ours. Discard it and fetch a fresh token.
-				try {
-					fs.unlinkSync(file)
-				} catch {
-					/* still refused below; the next write replaces it atomically */
-				}
+				// they may have copied ours. Refuse it so a fresh token is fetched.
+				// Do not unlink it by pathname: another worker may already have
+				// replaced it with a fresh private token since our fstat. The next
+				// secure write replaces it atomically.
 				return {
 					ok: false,
 					reason: `its mode ${(stat.mode & 0o777).toString(
 						8
-					)} gave group/other access, so it was discarded`,
+					)} gave group/other access, so it was not used`,
 				}
 			}
 		}
