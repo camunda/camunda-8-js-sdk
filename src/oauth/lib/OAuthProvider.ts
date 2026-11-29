@@ -73,6 +73,13 @@ export class OAuthProvider implements IHeadersProvider {
 	private clientId: string | undefined
 	readonly #clientSecret: Secret | undefined
 	private useFileCache: boolean
+	/**
+	 * Cache files this instance rejected, by path, with the inode it read.
+	 * A rejected file is never deleted: another process may publish a fresh
+	 * token (atomic rename, new inode) at any moment, and a delete could
+	 * remove it. The next write replaces the bad file instead.
+	 */
+	private rejectedCacheFiles = new Map<string, number | undefined>()
 	public tokenCache: { [key: string]: Token } = {}
 	private failed = false
 	private failureCount = 0
@@ -724,6 +731,13 @@ export class OAuthProvider implements IHeadersProvider {
 				return null
 			}
 			readIno = read.ino
+			if (
+				this.rejectedCacheFiles.has(tokenFileName) &&
+				this.rejectedCacheFiles.get(tokenFileName) === readIno
+			) {
+				// Already rejected; still waiting for a write to replace it.
+				return null
+			}
 			const normalised = OAuthProvider.normaliseCachedToken(
 				JSON.parse(read.data)
 			)
@@ -795,6 +809,7 @@ export class OAuthProvider implements IHeadersProvider {
 					expiry: decoded.exp ?? 0,
 				})
 			)
+			this.rejectedCacheFiles.delete(file)
 			trace(`Wrote OAuth token to file ${file}`)
 		} catch (e) {
 			// writeSecureFile already removed its temp file. Switch the disk
@@ -882,25 +897,23 @@ export class OAuthProvider implements IHeadersProvider {
 	}
 
 	/**
-	 * Deletes an unusable cache file once. If it can't be deleted, the disk
-	 * cache is switched off for this instance so we don't retry on every
-	 * token request.
+	 * Rejects an unusable cache file. It is not deleted: between any check and
+	 * an unlink, another process could rename a fresh token into place, and the
+	 * unlink would remove it. Instead the inode is remembered, so this instance
+	 * skips that file (without re-warning) until a write replaces it with a new
+	 * inode via atomic rename.
 	 */
 	private discardCacheFile(file: string, reason: string, expectedIno?: number) {
-		this.log.warn(`${reason}. Discarding cache file ${file}.`)
-		try {
-			// Writers publish by atomic rename, so a different inode means a
-			// concurrent writer replaced the bad file: keep the new one. lstat:
-			// never act on a symlink's target.
-			if (expectedIno !== undefined && fs.lstatSync(file).ino !== expectedIno) {
-				return
-			}
-			fs.unlinkSync(file)
-		} catch (e) {
-			if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-				this.disableFileCache(`Cannot remove cache file ${file}`, e)
-			}
+		if (
+			this.rejectedCacheFiles.has(file) &&
+			this.rejectedCacheFiles.get(file) === expectedIno
+		) {
+			return
 		}
+		this.log.warn(
+			`${reason}. Ignoring cache file ${file} until it is replaced.`
+		)
+		this.rejectedCacheFiles.set(file, expectedIno)
 	}
 
 	/**

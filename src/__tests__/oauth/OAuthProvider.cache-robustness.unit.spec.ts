@@ -245,22 +245,52 @@ describe('token disk cache: concurrent writers', () => {
 		}
 	})
 
-	it('does not discard a valid file that replaced the invalid one it read', async () => {
+	it('never deletes a rejected file, so a replacement written at any time survives', async () => {
 		const OAuthProvider = await loadProvider()
 		const dir = makeTmpDir()
 		const file = path.join(dir, 'oauth-token-cid-ZEEBE.json')
 		plant(file, '{not json')
 		const staleIno = fs.statSync(file).ino
-		// A concurrent writer renames a fresh file into place after the read.
+		const unlink = vi.spyOn(fs, 'unlinkSync')
+		const o = make(OAuthProvider, 'http://127.0.0.1:1', dir)
+		// Rejecting the matching inode leaves the file in place: a concurrent
+		// writer may rename a fresh token in right after any check.
+		o.discardCacheFile(file, 'test', staleIno)
+		expect(fs.readFileSync(file, 'utf8')).toBe('{not json')
+		// A replacement published after the rejection is read normally.
 		const tmp = `${file}.other.tmp`
 		plant(tmp, '{"fresh":true}')
 		fs.renameSync(tmp, file)
-		const o = make(OAuthProvider, 'http://127.0.0.1:1', dir)
 		o.discardCacheFile(file, 'test', staleIno)
 		expect(fs.readFileSync(file, 'utf8')).toBe('{"fresh":true}')
-		// The matching inode is still removed.
-		o.discardCacheFile(file, 'test', fs.statSync(file).ino)
-		expect(fs.existsSync(file)).toBe(false)
+		expect(unlink.mock.calls.filter((c) => c[0] === file)).toEqual([])
+	})
+
+	it('skips a rejected file without re-warning until a write replaces it', async () => {
+		const OAuthProvider = await loadProvider()
+		const dir = makeTmpDir()
+		const server = startTokenServer()
+		try {
+			const file = path.join(dir, 'oauth-token-cid-ZEEBE.json')
+			plant(file, '{not json')
+			const o = make(OAuthProvider, server.url, dir)
+			o.useFileCache = true
+			// Writes fail, so the bad file stays; reads must not loop on it.
+			vi.spyOn(o, 'sendToFileCache').mockImplementation(() => undefined)
+			const warn = vi.spyOn(o.log, 'warn')
+			for (let i = 0; i < 3; i++) {
+				await o.getHeaders('ZEEBE')
+				o.flushMemoryCache()
+			}
+			const ignores = warn.mock.calls.filter((c) =>
+				String(c[0]).includes('Ignoring cache file')
+			)
+			expect(ignores).toHaveLength(1)
+			expect(fs.readFileSync(file, 'utf8')).toBe('{not json')
+			expect(server.count()).toBe(3)
+		} finally {
+			await server.close()
+		}
 	})
 })
 
