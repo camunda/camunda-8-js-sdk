@@ -1,0 +1,93 @@
+import { describe, expect, test } from 'vitest'
+
+import { TokenRequestError } from '../../oauth/lib/TokenRequestError'
+
+const SECRET = 'canary-secret-value-123'
+
+describe('TokenRequestError.from', () => {
+	test('sanitises the message of a non-HTTP error that echoes the request', () => {
+		const e = new Error(
+			`Request failed for https://user:${SECRET}@auth.example.com/token?client_secret=${SECRET} Authorization: Bearer ${SECRET}`
+		)
+		const clean = TokenRequestError.from(e, 'Error requesting token')
+		expect(clean.message).not.toContain(SECRET)
+		expect(clean.message.startsWith('Error requesting token: ')).toBe(true)
+	})
+
+	test('adds context to an inner TokenRequestError and keeps its fields', () => {
+		const inner = new TokenRequestError('401 Unauthorized', { statusCode: 401 })
+		const clean = TokenRequestError.from(
+			inner,
+			'Error requesting token for Client Id abc'
+		)
+		expect(clean.message).toBe(
+			'Error requesting token for Client Id abc: 401 Unauthorized'
+		)
+		expect(clean.statusCode).toBe(401)
+		expect(clean).toBeInstanceOf(TokenRequestError)
+	})
+
+	test('does not add the same context twice', () => {
+		const ctx = 'Error requesting token for Client Id abc'
+		const once = TokenRequestError.from(new Error('x'), ctx)
+		expect(TokenRequestError.from(once, ctx)).toBe(once)
+	})
+
+	test.each(['error', 'error_description'])(
+		'redacts a secret in %s that straddles the 200-char truncation',
+		(field) => {
+			const secret = 'opaque-pw-ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+			const body = JSON.stringify({ [field]: 'x'.repeat(190) + secret })
+			const clean = TokenRequestError.from(
+				{ response: { statusCode: 400, body } },
+				'ctx',
+				[secret]
+			)
+			const fragment = secret.slice(0, 10)
+			expect(clean.message).not.toContain(fragment)
+			expect(clean.error ?? '').not.toContain(fragment)
+			expect(clean.errorDescription ?? '').not.toContain(fragment)
+		}
+	)
+
+	test('redacts a secret straddling the truncation of a non-HTTP message', () => {
+		const secret = 'opaque-pw-ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+		const clean = TokenRequestError.from(
+			new Error('x'.repeat(190) + secret),
+			'ctx',
+			[secret]
+		)
+		expect(clean.message).not.toContain(secret.slice(0, 10))
+	})
+
+	test.each([
+		'CANARY-prefix/password=hidden',
+		'CANARY-prefix Authorization: x',
+		'CANARY-prefix Bearer abc.def',
+	])('redacts a sanitiser-matching secret %s before sanitising', (secret) => {
+		const fragment = 'CANARY-prefix'
+		const viaCtor = new TokenRequestError(`Failed: ${secret} - ${secret}`, {
+			error: secret,
+			errorDescription: secret,
+			redact: [secret],
+		})
+		const viaFrom = TokenRequestError.from(
+			{
+				response: {
+					statusCode: 400,
+					body: JSON.stringify({ error: secret, error_description: secret }),
+				},
+			},
+			'ctx',
+			[secret]
+		)
+		const viaMessage = TokenRequestError.from(new Error(secret), 'ctx', [
+			secret,
+		])
+		for (const e of [viaCtor, viaFrom, viaMessage]) {
+			expect(e.message).not.toContain(fragment)
+			expect(e.error ?? '').not.toContain(fragment)
+			expect(e.errorDescription ?? '').not.toContain(fragment)
+		}
+	})
+})

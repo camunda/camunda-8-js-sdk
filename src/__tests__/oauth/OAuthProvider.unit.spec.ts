@@ -854,3 +854,83 @@ test('Fails immediately when status code is 401 and CAMUNDA_OAUTH_FAIL_ON_ERROR=
 	const finished2 = new Date()
 	expect(finished2.getTime() - finished.getTime() < 2000).toBe(true)
 })
+
+describe('expires_in in the token response', () => {
+	const makeProvider = async (expires_in: unknown) => {
+		const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
+			// eslint-disable-next-line @typescript-eslint/no-explicit-any
+			OAuthProvider: any
+		}
+		const access_token = jwt.sign({ id: 1 }, 'YOUR_SECRET', { expiresIn: 60 })
+		const post = vi.fn().mockResolvedValue({
+			statusCode: 200,
+			body: JSON.stringify({ access_token, expires_in }),
+		})
+		const o = new OAuthProvider({
+			config: {
+				ZEEBE_CLIENT_ID: 'zeebe-id',
+				ZEEBE_CLIENT_SECRET: 'zeebe-secret',
+				CAMUNDA_OAUTH_URL: 'https://localhost/oauth/token',
+				CAMUNDA_TOKEN_DISK_CACHE_DISABLE: true,
+				CAMUNDA_OAUTH_FAIL_ON_ERROR: true,
+			},
+		})
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		;(o as any).rest = Promise.resolve({ post })
+		const spy = vi.spyOn(o, 'sendToMemoryCache')
+		return { o, spy }
+	}
+
+	test.each([
+		[3599, 3599],
+		['3599', 3599],
+	])('accepts %j and caches it as the number %d', async (input, expected) => {
+		const { o, spy } = await makeProvider(input)
+		await o.getHeaders('ZEEBE')
+		expect(spy).toHaveBeenCalledTimes(1)
+		const cached = (spy.mock.calls[0][0] as { token: { expires_in: unknown } })
+			.token.expires_in
+		expect(cached).toBe(expected)
+		expect(typeof cached).toBe('number')
+	})
+
+	test.each(['abc', '12.5', '-1', '', ' 60', true, {}])(
+		'rejects %j',
+		async (input) => {
+			const { o, spy } = await makeProvider(input)
+			await expect(o.getHeaders('ZEEBE')).rejects.toThrow(
+				'invalid expires_in in token response'
+			)
+			expect(spy).not.toHaveBeenCalled()
+		}
+	)
+})
+
+test('rejects a JWT whose exp claim echoes a digits-only client secret', async () => {
+	const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		OAuthProvider: any
+	}
+	const secret = '98765432109'
+	const access_token = jwt.sign({ id: 1, exp: Number(secret) }, 'YOUR_SECRET')
+	const post = vi.fn().mockResolvedValue({
+		statusCode: 200,
+		body: JSON.stringify({ access_token, expires_in: 60 }),
+	})
+	const o = new OAuthProvider({
+		config: {
+			ZEEBE_CLIENT_ID: 'zeebe-id',
+			ZEEBE_CLIENT_SECRET: secret,
+			CAMUNDA_OAUTH_URL: 'https://localhost/oauth/token',
+			CAMUNDA_TOKEN_DISK_CACHE_DISABLE: true,
+			CAMUNDA_OAUTH_FAIL_ON_ERROR: true,
+		},
+	})
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	;(o as any).rest = Promise.resolve({ post })
+	const spy = vi.spyOn(o, 'sendToMemoryCache')
+	await expect(o.getHeaders('ZEEBE')).rejects.toThrow(
+		'invalid access_token in token response'
+	)
+	expect(spy).not.toHaveBeenCalled()
+})
