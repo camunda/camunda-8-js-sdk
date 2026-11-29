@@ -547,6 +547,14 @@ export class OAuthProvider implements IHeadersProvider {
 				// must not echo the client secret in any form (raw, URL- or
 				// form-encoded); they are logged and cached.
 				const secretValue = clientSecretToUse.reveal()
+				// The access_token is cached, written to disk and sent on every
+				// request; jwtDecode does not check the signature segment, so an
+				// echoed secret there would otherwise pass.
+				if (containsSecret(t.access_token, [secretValue])) {
+					throw new TokenRequestError(
+						'Failed to get token: invalid access_token in token response'
+					)
+				}
 				const badField = (
 					[
 						['scope', 'string'],
@@ -567,7 +575,16 @@ export class OAuthProvider implements IHeadersProvider {
 				// returns "3599"); normalise to a number, reject anything else.
 				const rawExpiresIn: unknown = (t as Record<string, unknown>).expires_in
 				let expiresIn: number | undefined
-				if (rawExpiresIn === undefined) {
+				if (
+					(typeof rawExpiresIn === 'number' ||
+						typeof rawExpiresIn === 'string') &&
+					containsSecret(String(rawExpiresIn), [secretValue])
+				) {
+					// e.g. a digits-only secret echoed as expires_in.
+					throw new TokenRequestError(
+						'Failed to get token: invalid expires_in in token response'
+					)
+				} else if (rawExpiresIn === undefined) {
 					expiresIn = undefined
 				} else if (
 					typeof rawExpiresIn === 'number' &&

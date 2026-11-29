@@ -457,6 +457,46 @@ describe('token request failure paths do not leak the client secret', () => {
 		}
 	)
 
+	it.each([
+		[
+			'secret in the JWT signature segment',
+			(sent: string) => ({
+				access_token: `${jwt({ exp: 9999999999 })}${sent}`,
+				expires_in: 3600,
+			}),
+			() => `CANARY-${randomUUID()}`,
+		],
+		[
+			'digits-only secret echoed as a string expires_in',
+			(sent: string) => ({
+				access_token: jwt({ exp: 9999999999 }),
+				expires_in: sent,
+			}),
+			() => '1234567890123456',
+		],
+		[
+			'digits-only secret echoed as a numeric expires_in',
+			(sent: string) => ({
+				access_token: jwt({ exp: 9999999999 }),
+				expires_in: Number(sent),
+			}),
+			() => '1234567890123456',
+		],
+	])(
+		'HTTP 200 success with %s is rejected and not cached',
+		async (_n, body, mkSecret) => {
+			const s = mkSecret()
+			const url = await listen(echoSecret(body))
+			const p = provider(url, s)
+			const errors = await failures(p)
+			expect(errors[0]).toBeInstanceOf(Error)
+			assertNoCanary(s, errors)
+			expect(
+				util.inspect(p, { depth: Infinity, showHidden: true })
+			).not.toContain(s)
+		}
+	)
+
 	it('errors keep the status code so callers can still branch on it', async () => {
 		const url = await listen(echoBody(401))
 		const [e] = await failures(provider(url, secret()))
