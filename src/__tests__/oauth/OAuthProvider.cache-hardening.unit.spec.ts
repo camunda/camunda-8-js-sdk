@@ -1,0 +1,230 @@
+import fs from 'fs'
+import http from 'http'
+import { AddressInfo } from 'net'
+import os from 'os'
+import path from 'path'
+
+import jwt from 'jsonwebtoken'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { EnvironmentSetup } from '../../lib/EnvironmentSetup'
+
+/**
+ * Canary tests for #925: another local user must not be able to read cached
+ * OAuth bearer tokens, or plant tokens the SDK will use, through the token
+ * disk cache. They plant symlinks and foreign-owned directories the way an
+ * attacker with write access to a shared cache location would.
+ *
+ * POSIX-only: symlink and uid semantics differ on Windows.
+ */
+
+const skipOnWindows = process.platform === 'win32'
+
+let tmpDirs: string[] = []
+
+beforeEach(() => {
+	vi.resetModules()
+	EnvironmentSetup.wipeEnv()
+})
+
+afterEach(() => {
+	vi.restoreAllMocks()
+	for (const dir of tmpDirs) {
+		fs.rmSync(dir, { recursive: true, force: true })
+	}
+	tmpDirs = []
+})
+
+function makeTmpDir(prefix: string): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+	fs.chmodSync(dir, 0o700)
+	tmpDirs.push(dir)
+	return dir
+}
+
+function startTokenServer() {
+	const server = http.createServer((req, res) => {
+		let body = ''
+		req.on('data', (chunk) => (body += chunk.toString()))
+		req.on('end', () => {
+			const audience = /audience=([^&]+)/.exec(body)?.[1] ?? ''
+			const token = jwt.sign({ id: 1, aud: audience }, 'test-secret', {
+				expiresIn: 60,
+			})
+			res.writeHead(200, { 'Content-Type': 'application/json' })
+			res.end(JSON.stringify({ access_token: token, expires_in: 60 }))
+		})
+	})
+	server.listen()
+	const port = (server.address() as AddressInfo).port
+	return {
+		url: `http://127.0.0.1:${port}`,
+		close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+	}
+}
+
+async function makeProvider(config: Record<string, unknown>) {
+	const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		OAuthProvider: any
+	}
+	return new OAuthProvider({
+		config: { ZEEBE_CLIENT_SECRET: 'zeebe-secret', ...config },
+	})
+}
+
+/** Wait until `file` exists as a regular file (not a link), or time out. */
+async function waitForRegularFile(file: string, timeoutMs = 2000) {
+	const start = Date.now()
+	while (Date.now() - start < timeoutMs) {
+		try {
+			if (fs.lstatSync(file).isFile()) return true
+		} catch {
+			/* not yet */
+		}
+		await new Promise((r) => setTimeout(r, 25))
+	}
+	return false
+}
+
+/** Give a pending asynchronous cache write time to land. */
+const settle = () => new Promise((r) => setTimeout(r, 300))
+
+describe.skipIf(skipOnWindows)(
+	'OAuthProvider token disk cache against other local users (#925)',
+	() => {
+		it('does not write a token through a symlink planted at the cache file name', async () => {
+			const cacheDir = makeTmpDir('oauth-925-link-')
+			// The attacker's file, readable by them, and a link to it under the
+			// predictable token file name.
+			const loot = path.join(makeTmpDir('oauth-925-loot-'), 'loot.json')
+			fs.writeFileSync(loot, '', { mode: 0o644 })
+			const tokenFile = path.join(
+				cacheDir,
+				'oauth-token-zeebe-client-ZEEBE.json'
+			)
+			fs.symlinkSync(loot, tokenFile)
+
+			const server = startTokenServer()
+			try {
+				const o = await makeProvider({
+					CAMUNDA_OAUTH_URL: server.url,
+					ZEEBE_CLIENT_ID: 'zeebe-client',
+					CAMUNDA_TOKEN_CACHE_DIR: cacheDir,
+				})
+				await o.getHeaders('ZEEBE')
+				await waitForRegularFile(tokenFile)
+				await settle()
+
+				expect(fs.readFileSync(loot, 'utf8')).toBe('')
+				expect(fs.lstatSync(tokenFile).isFile()).toBe(true)
+				expect(fs.statSync(tokenFile).mode & 0o077).toBe(0)
+			} finally {
+				await server.close()
+			}
+		})
+
+		it('does not use a token planted behind a symlink', async () => {
+			const cacheDir = makeTmpDir('oauth-925-plant-')
+			const plantedToken = jwt.sign({ planted: true }, 'attacker', {
+				expiresIn: 3600,
+			})
+			const planted = path.join(makeTmpDir('oauth-925-src-'), 'planted.json')
+			fs.writeFileSync(
+				planted,
+				JSON.stringify({
+					access_token: plantedToken,
+					expires_in: 3600,
+					expiry: Math.floor(Date.now() / 1000) + 3600,
+				})
+			)
+			fs.symlinkSync(
+				planted,
+				path.join(cacheDir, 'oauth-token-zeebe-client-ZEEBE.json')
+			)
+
+			const server = startTokenServer()
+			try {
+				const o = await makeProvider({
+					CAMUNDA_OAUTH_URL: server.url,
+					ZEEBE_CLIENT_ID: 'zeebe-client',
+					CAMUNDA_TOKEN_CACHE_DIR: cacheDir,
+				})
+				const headers = await o.getHeaders('ZEEBE')
+				expect(headers.authorization).not.toContain(plantedToken)
+			} finally {
+				await server.close()
+			}
+		})
+
+		it('disables the disk cache when the cache directory belongs to another user', async () => {
+			const cacheDir = makeTmpDir('oauth-925-foreign-')
+			// Make the directory look foreign: the provider sees another uid.
+			const realUid = process.getuid!()
+			vi.spyOn(process, 'getuid').mockReturnValue(realUid + 1)
+
+			const server = startTokenServer()
+			try {
+				const o = await makeProvider({
+					CAMUNDA_OAUTH_URL: server.url,
+					ZEEBE_CLIENT_ID: 'zeebe-client',
+					CAMUNDA_TOKEN_CACHE_DIR: cacheDir,
+				})
+				const headers = await o.getHeaders('ZEEBE')
+				expect(headers.authorization).toMatch(/^Bearer /)
+				await settle()
+
+				expect(fs.readdirSync(cacheDir)).toEqual([])
+			} finally {
+				await server.close()
+			}
+		})
+
+		it('follows a symlinked cache directory to a safe target', async () => {
+			const target = makeTmpDir('oauth-925-target-')
+			const link = path.join(makeTmpDir('oauth-925-home-'), '.camunda')
+			fs.symlinkSync(target, link)
+
+			const server = startTokenServer()
+			try {
+				const o = await makeProvider({
+					CAMUNDA_OAUTH_URL: server.url,
+					ZEEBE_CLIENT_ID: 'zeebe-client',
+					CAMUNDA_TOKEN_CACHE_DIR: link,
+				})
+				await o.getHeaders('ZEEBE')
+				expect(
+					await waitForRegularFile(
+						path.join(target, 'oauth-token-zeebe-client-ZEEBE.json')
+					)
+				).toBe(true)
+			} finally {
+				await server.close()
+			}
+		})
+
+		it('keeps a client id with path separators inside the cache directory', async () => {
+			const parent = makeTmpDir('oauth-925-parent-')
+			const cacheDir = path.join(parent, 'cache')
+			const escaped = path.join(parent, 'escape-ZEEBE.json')
+
+			const server = startTokenServer()
+			try {
+				const o = await makeProvider({
+					CAMUNDA_OAUTH_URL: server.url,
+					ZEEBE_CLIENT_ID: 'x/../../escape',
+					CAMUNDA_TOKEN_CACHE_DIR: cacheDir,
+				})
+				await o.getHeaders('ZEEBE')
+				await settle()
+
+				expect(fs.existsSync(escaped)).toBe(false)
+				expect(
+					fs.readdirSync(cacheDir).some((f) => f.startsWith('oauth-token-'))
+				).toBe(true)
+			} finally {
+				await server.close()
+			}
+		})
+	}
+)

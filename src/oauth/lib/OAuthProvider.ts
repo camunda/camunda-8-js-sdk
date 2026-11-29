@@ -24,6 +24,14 @@ import { IHeadersProvider, Token, TokenError } from '../index'
 import { errorForLogging } from '../../lib/CamundaSupportLogger'
 
 import { HeadersPromise, TokenGrantAudienceType } from './IHeadersProvider'
+import {
+	CacheDirCheck,
+	fileNamePart,
+	isSymlink,
+	prepareCacheDir,
+	readSecureFile,
+	writeSecureFile,
+} from './SecureFileCache'
 import { containsSecret, TokenRequestError } from './TokenRequestError'
 
 const trace = debug('camunda:oauth')
@@ -195,39 +203,29 @@ export class OAuthProvider implements IHeadersProvider {
 		this.camundaModelerOAuthAudience = config.CAMUNDA_MODELER_OAUTH_AUDIENCE
 
 		if (this.useFileCache) {
+			let check: CacheDirCheck
 			try {
-				if (!fs.existsSync(this.cacheDir)) {
-					// Mode 0o700: only the current user may read, write, or list the
-					// cached token files. See #737. (POSIX-only; Node ignores mode on
-					// Windows, where per-user profile ACLs already restrict access.)
-					fs.mkdirSync(this.cacheDir, {
-						recursive: true,
-						mode: 0o700,
-					})
-				} else if (process.platform !== 'win32') {
-					// Tighten an existing cache directory that was created by an older
-					// SDK version (or by another process) with a wider mode. Only
-					// strip group/other bits — never widen the user's existing mode.
-					try {
-						const current = fs.statSync(this.cacheDir).mode
-						if (current & 0o077) {
-							fs.chmodSync(this.cacheDir, current & ~0o077)
-						}
-					} catch (_) {
-						/* best-effort */
-					}
+				check = prepareCacheDir(this.cacheDir)
+				if (check.safe) {
+					// Probe that the directory is writable, the same way tokens are written.
+					const probe = `${randomUUID()}.tmp`
+					writeSecureFile(check.dir, probe, 'test')
+					fs.unlinkSync(path.join(check.dir, probe))
 				}
-				// Try to write a temporary file to the directory
-				const tempfilename = path.join(this.cacheDir, `${randomUUID()}.tmp`)
-				if (fs.existsSync(tempfilename)) {
-					fs.unlinkSync(tempfilename) // Remove the temporary file
-				}
-				fs.writeFileSync(tempfilename, 'test')
-				fs.unlinkSync(tempfilename) // Remove the temporary file
 			} catch (e) {
 				throw new Error(
 					`FATAL: Cannot write to OAuth cache dir ${this.cacheDir}\n` +
 						'If you are running on AWS Lambda, set the HOME environment variable of your lambda function to /tmp\n'
+				)
+			}
+			if (check.safe) {
+				this.cacheDir = check.dir
+			} else {
+				// Another local user could read or plant tokens there (#925).
+				this.useFileCache = false
+				this.log.warn(
+					`OAuth token disk cache disabled: cache dir ${this.cacheDir} is not safe because ${check.reason}. ` +
+						'Tokens are cached in memory only. Use a directory only the current user can access (mode 0700), or set CAMUNDA_TOKEN_DISK_CACHE_DISABLE=true.'
 				)
 			}
 		}
@@ -671,27 +669,22 @@ export class OAuthProvider implements IHeadersProvider {
 	) {
 		let token: Token
 		const tokenFileName = this.getCachedTokenFileName(clientId, audience)
-		const tokenCachedInFile = fs.existsSync(tokenFileName)
-		if (!tokenCachedInFile) {
+		if (!fs.existsSync(tokenFileName) && !isSymlink(tokenFileName)) {
 			trace(`No file cached token for ${audience} found`)
 			return null
 		}
 		try {
 			trace(`Reading file cached token for ${audience}`)
-			// If the file was created by an older SDK with a wider mode (e.g.
-			// 0o644), tighten it now. Only strip group/other bits — never widen
-			// the user's existing mode. POSIX-only. See #737.
-			if (process.platform !== 'win32') {
-				try {
-					const current = fs.statSync(tokenFileName).mode
-					if (current & 0o077) {
-						fs.chmodSync(tokenFileName, current & ~0o077)
-					}
-				} catch (_) {
-					/* best-effort */
-				}
+			// Refuses symlinks and files owned by another user; tightens an own
+			// file left with a wider mode by an older SDK (#737, #925).
+			const read = readSecureFile(tokenFileName)
+			if (!read.ok) {
+				this.log.warn(
+					`Ignoring OAuth token cache file ${tokenFileName} because ${read.reason}.`
+				)
+				return null
 			}
-			token = JSON.parse(fs.readFileSync(tokenFileName, 'utf8'))
+			token = JSON.parse(read.data)
 			trace(`Retrieved token from file cache`)
 			if (this.isExpired(token)) {
 				trace(`File cached token is expired`)
@@ -734,37 +727,22 @@ export class OAuthProvider implements IHeadersProvider {
 			return
 		}
 
-		fs.writeFile(
-			file,
-			JSON.stringify({
-				...token,
-				expiry: decoded.exp ?? 0,
-			}),
-			// Mode 0o600: bearer tokens are confidentiality-class secrets and
-			// must not be readable by other local users. See #737.
-			{ mode: 0o600 },
-			(e) => {
-				if (!e) {
-					trace(`Wrote OAuth token to file ${file}`)
-					// If the file already existed with a wider mode (older SDK or
-					// external process), {mode} on writeFile only affects creation.
-					// Strip group/other bits without widening user bits. POSIX-only.
-					if (process.platform !== 'win32') {
-						try {
-							const current = fs.statSync(file).mode
-							if (current & 0o077) {
-								fs.chmodSync(file, current & ~0o077)
-							}
-						} catch (_) {
-							/* best-effort */
-						}
-					}
-					return
-				}
-				this.log.error(`Error writing OAuth token to file ${file}`)
-				this.log.error(errorForLogging(e))
-			}
-		)
+		try {
+			// Exclusive 0600 temp file renamed into place: never writes through a
+			// symlink or into a file another user prepared (#737, #925).
+			writeSecureFile(
+				this.cacheDir,
+				path.basename(file),
+				JSON.stringify({
+					...token,
+					expiry: decoded.exp ?? 0,
+				})
+			)
+			trace(`Wrote OAuth token to file ${file}`)
+		} catch (e) {
+			this.log.error(`Error writing OAuth token to file ${file}`)
+			this.log.error(errorForLogging(e))
+		}
 	}
 
 	private isExpired(token: Token) {
@@ -811,7 +789,11 @@ export class OAuthProvider implements IHeadersProvider {
 	private getCachedTokenFileName = (
 		clientId: string,
 		audience: TokenGrantAudienceType
-	) => path.join(this.cacheDir, `oauth-token-${clientId}-${audience}.json`)
+	) =>
+		path.join(
+			this.cacheDir,
+			`oauth-token-${fileNamePart(clientId)}-${audience}.json`
+		)
 
 	private getAudience(audience: TokenGrantAudienceType) {
 		return this.audienceMap[audience]
@@ -893,7 +875,7 @@ export class OAuthProvider implements IHeadersProvider {
 		const hash = this.hashSecret(clientSecret)
 		return path.join(
 			this.cacheDir,
-			`oauth-401-tarpit-${clientId}-${audienceType}-${hash}.json`
+			`oauth-401-tarpit-${fileNamePart(clientId)}-${audienceType}-${hash}.json`
 		)
 	}
 
@@ -948,7 +930,11 @@ export class OAuthProvider implements IHeadersProvider {
 			message: 'Persistent 401 tarpit – clear manually to retry',
 		}
 		try {
-			fs.writeFileSync(file, JSON.stringify(payload, null, 2))
+			writeSecureFile(
+				this.cacheDir,
+				path.basename(file),
+				JSON.stringify(payload, null, 2)
+			)
 			this.tarpit401.add(file)
 			trace(`Created persistent 401 tarpit file ${file}`)
 		} catch (e) {
@@ -983,7 +969,9 @@ export class OAuthProvider implements IHeadersProvider {
 
 			const file = path.join(
 				cacheDir,
-				`oauth-401-tarpit-${clientId}-${audienceType}-${hash}.json`
+				`oauth-401-tarpit-${fileNamePart(
+					clientId
+				)}-${audienceType}-${hash}.json`
 			)
 			if (fs.existsSync(file)) {
 				fs.unlinkSync(file)

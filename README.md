@@ -264,6 +264,8 @@ const c8 = new Camunda8({
 
 If the cache directory does not exist, the SDK will attempt to create it (recursively). If the SDK is unable to create it, or the directory exists but is not writeable by your application, the SDK will throw an exception.
 
+The cache holds bearer tokens, so only the current user may access it. The SDK creates the directory with mode `0700` and writes token files with mode `0600`. On POSIX systems it also checks an existing directory, following a symlink to its target. The directory must be owned by the current user and have no group or other access; group/other bits are removed if possible. If the directory fails these checks, for example because another user created it, the SDK logs a warning and caches tokens in memory only. Token files are never written or read through a symlink. On Windows, mode bits are not used: if you set `CAMUNDA_TOKEN_CACHE_DIR`, choose a directory whose ACL allows only your user, such as one under your user profile.
+
 ### Basic Auth
 
 To use basic auth, set the following values either via the environment or explicitly in code via the constructor:
