@@ -2302,7 +2302,8 @@ test.runIf(allowAny([{ deployment: 'unit-test' }]))(
  * handlers, and a rejected activation must not strand buffered jobs.
  */
 const setupBufferedWorker = async (
-	activation: () => Promise<Array<{ key: string }>>
+	activation: () => Promise<Array<{ key: string }>>,
+	backlogRetry?: { random: () => number }
 ) => {
 	vi.useFakeTimers()
 	const createdStreams: Array<
@@ -2339,6 +2340,7 @@ const setupBufferedWorker = async (
 		pollMaxJobsToActivate: 2,
 		maxJobsActive: 2,
 		pollInterval: 0,
+		...(backlogRetry ? { backlogRetry } : {}),
 	})
 	// Swallow here; tests that care await it explicitly.
 	handlePromise.catch(() => {})
@@ -2543,7 +2545,8 @@ test.runIf(allowAny([{ deployment: 'unit-test' }]))(
 				() =>
 					new Promise((_, reject) => {
 						rejectPoll = reject
-					})
+					}),
+				{ random: () => 1 - Number.EPSILON }
 			)
 			ctx.zbClient.activateJobs.mockImplementation(() => new Promise(() => {}))
 			ctx.emit('100')
