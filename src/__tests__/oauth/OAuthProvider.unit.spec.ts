@@ -25,6 +25,14 @@ beforeAll(() => {
 	EnvironmentSetup.wipeEnv()
 })
 
+// Private (0700) base for token cache dirs. The cache refuses a directory
+// under a group-writable ancestor, so never put it under the checkout.
+let cacheBase: string
+
+afterEach(() => {
+	fs.rmSync(cacheBase, { recursive: true, force: true })
+})
+
 beforeEach(() => {
 	// We reset the modules to ensure a clean state for each test
 	// This is important because the tests modify the environment variables
@@ -32,6 +40,10 @@ beforeEach(() => {
 	// See: https://github.com/camunda/camunda-8-js-sdk/issues/451
 	vi.resetModules()
 	EnvironmentSetup.wipeEnv()
+	cacheBase = fs.mkdtempSync(path.join(os.tmpdir(), 'c8-oauth-unit-'))
+	fs.chmodSync(cacheBase, 0o700)
+	// Default cache for tests that don't choose one: keep them off $HOME.
+	process.env.CAMUNDA_TOKEN_CACHE_DIR = path.join(cacheBase, 'default')
 })
 
 afterAll(() => {
@@ -112,7 +124,7 @@ test('Throws in the constructor if there are insufficient credentials', async ()
 })
 
 test('Gets the token cache dir from the environment', async () => {
-	const tokenCacheDir = path.join(__dirname, '.token-cache')
+	const tokenCacheDir = path.join(cacheBase, '.token-cache')
 	process.env.CAMUNDA_TOKEN_CACHE_DIR = tokenCacheDir
 	const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -138,7 +150,7 @@ test('Gets the token cache dir from the environment', async () => {
 })
 
 test('Creates the token cache dir if it does not exist', async () => {
-	const tokenCacheDir = path.join(__dirname, '.token-cache')
+	const tokenCacheDir = path.join(cacheBase, '.token-cache')
 	process.env.CAMUNDA_TOKEN_CACHE_DIR = tokenCacheDir
 	const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -164,7 +176,7 @@ test('Creates the token cache dir if it does not exist', async () => {
 })
 
 test('Throws in the constructor if the token cache is not writable', async () => {
-	const tokenCacheDir = path.join(__dirname, '.token-cache')
+	const tokenCacheDir = path.join(cacheBase, '.token-cache')
 	process.env.CAMUNDA_TOKEN_CACHE_DIR = tokenCacheDir
 	const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -457,7 +469,7 @@ test('Creates the token cache dir if it does not exist', async () => {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		OAuthProvider: any
 	}
-	const tokenCache = path.join(__dirname, '.token-cache')
+	const tokenCache = path.join(cacheBase, '.token-cache')
 	if (fs.existsSync(tokenCache)) {
 		/** force directory removal */
 		fs.rmSync(tokenCache, { recursive: true, force: true })
@@ -483,7 +495,7 @@ test('Creates the token cache dir if it does not exist', async () => {
 })
 
 test('Gets the token cache dir from the environment', async () => {
-	const tokenCache = path.join(__dirname, '.token-cache')
+	const tokenCache = path.join(cacheBase, '.token-cache')
 	if (fs.existsSync(tokenCache)) {
 		fs.rmSync(tokenCache, { recursive: true, force: true })
 	}
@@ -511,8 +523,8 @@ test('Gets the token cache dir from the environment', async () => {
 })
 
 test('Uses an explicit token cache over the environment', async () => {
-	const tokenCache1 = path.join(__dirname, '.token-cache1')
-	const tokenCache2 = path.join(__dirname, '.token-cache2')
+	const tokenCache1 = path.join(cacheBase, '.token-cache1')
+	const tokenCache2 = path.join(cacheBase, '.token-cache2')
 	;[tokenCache1, tokenCache2].forEach((tokenCache) => {
 		if (fs.existsSync(tokenCache)) {
 			fs.rmdirSync(tokenCache)
