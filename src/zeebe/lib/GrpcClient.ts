@@ -18,6 +18,7 @@ import { CamundaPlatform8Configuration, createUserAgentString } from '../../lib'
 import safeStringify, {
 	CamundaSupportLogger,
 	errorForLogging,
+	sanitizeSensitiveString,
 } from '../../lib/CamundaSupportLogger'
 import { IHeadersProvider } from '../../oauth'
 
@@ -386,7 +387,11 @@ export class GrpcClient extends EventEmitter {
 							errorForLogging(error)
 						)
 						supportLogger.log(
-							`${methodName}Stream error emitted by stream - ${error.code} - ${error.message} - ${error.details}`
+							`${methodName}Stream error emitted by stream - ${
+								error.code
+							} - ${errorForLogging(error)} - ${sanitizeSensitiveString(
+								String(error.details)
+							)}`
 						)
 						this.emit(MiddlewareSignals.Event.Error)
 						if (error.message.includes('14 UNAVAILABLE')) {
@@ -604,8 +609,13 @@ export class GrpcClient extends EventEmitter {
 				metadata.add(key, value)
 			})
 		}
-		supportLogger.log(`gRPC Client - getAuthToken - metadata:`)
-		supportLogger.log(metadata)
+		// Header values come from the headers provider and can be credentials
+		// under any name, so log only the names.
+		supportLogger.log(
+			`gRPC Client - getAuthToken - metadata keys: ${Object.keys(
+				metadata.getMap()
+			).join(', ')}`
+		)
 		return metadata
 	}
 
