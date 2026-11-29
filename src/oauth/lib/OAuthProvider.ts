@@ -105,17 +105,31 @@ export class OAuthProvider implements IHeadersProvider {
 		// A symlinked cache dir is resolved by providers, so they keep using the
 		// target after the link is gone. Remove the cached tokens from the target
 		// too (only our token files: the target may hold unrelated data).
+		// Only a missing path or dangling link is ignored; any other failure
+		// (e.g. EACCES deleting a token) propagates before the link is removed,
+		// so callers never see success while the tokens remain readable.
+		const isMissing = (e: unknown) =>
+			['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException)?.code ?? '')
+		let target: string | undefined
 		try {
 			if (fs.lstatSync(cacheDir).isSymbolicLink()) {
-				const target = fs.realpathSync(cacheDir)
-				for (const file of fs.readdirSync(target)) {
-					if (file.startsWith('oauth-token-') && file.endsWith('.json')) {
-						fs.rmSync(path.join(target, file), { force: true })
-					}
+				target = fs.realpathSync(cacheDir)
+			}
+		} catch (e) {
+			if (!isMissing(e)) throw e
+		}
+		if (target !== undefined) {
+			let files: string[] = []
+			try {
+				files = fs.readdirSync(target)
+			} catch (e) {
+				if (!isMissing(e)) throw e
+			}
+			for (const file of files) {
+				if (file.startsWith('oauth-token-') && file.endsWith('.json')) {
+					fs.rmSync(path.join(target, file), { force: true })
 				}
 			}
-		} catch {
-			// Missing or dangling link: nothing cached to clear.
 		}
 		if (fs.existsSync(cacheDir) || isSymlink(cacheDir)) {
 			fs.rmSync(cacheDir, {

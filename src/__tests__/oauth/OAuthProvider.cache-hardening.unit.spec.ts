@@ -249,5 +249,32 @@ describe.skipIf(skipOnWindows)(
 			)
 			expect(fs.existsSync(path.join(target, 'unrelated.txt'))).toBe(true)
 		})
+		it('propagates token deletion failures and keeps the link', async () => {
+			if (process.getuid?.() === 0) return // root bypasses dir permissions
+			const target = makeTmpDir('c8-clear-ro-target-')
+			const parent = makeTmpDir('c8-clear-ro-parent-')
+			const alias = path.join(parent, 'cache')
+			fs.symlinkSync(target, alias)
+			const token = path.join(target, 'oauth-token-abc.json')
+			fs.writeFileSync(token, '{}', { mode: 0o600 })
+			fs.chmodSync(target, 0o500)
+			try {
+				const { OAuthProvider } = await import('../../oauth/lib/OAuthProvider')
+				expect(() => OAuthProvider.clearCacheDir(alias)).toThrow()
+				expect(fs.lstatSync(alias).isSymbolicLink()).toBe(true)
+				expect(fs.existsSync(token)).toBe(true)
+			} finally {
+				fs.chmodSync(target, 0o700)
+			}
+		})
+
+		it('ignores a dangling link', async () => {
+			const parent = makeTmpDir('c8-clear-dangling-')
+			const alias = path.join(parent, 'cache')
+			fs.symlinkSync(path.join(parent, 'missing'), alias)
+			const { OAuthProvider } = await import('../../oauth/lib/OAuthProvider')
+			expect(() => OAuthProvider.clearCacheDir(alias)).not.toThrow()
+			expect(fs.readdirSync(parent)).not.toContain('cache')
+		})
 	}
 )
