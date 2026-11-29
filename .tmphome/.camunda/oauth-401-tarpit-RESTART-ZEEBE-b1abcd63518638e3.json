@@ -1,0 +1,7 @@
+{
+  "createdAt": "2026-11-29T07:03:52.360Z",
+  "clientId": "RESTART",
+  "audienceType": "ZEEBE",
+  "reason": "Error requesting token for Client Id RESTART: HTTP 401",
+  "message": "Persistent 401 tarpit – clear manually to retry"
+}
