@@ -173,9 +173,11 @@ function redactPrivateKeyBlocks(value: string) {
 	let copiedThrough = 0
 	for (let match = begin.exec(value); match; match = begin.exec(value)) {
 		end.lastIndex = begin.lastIndex
-		// Without an END after this BEGIN, no later BEGIN has one either.
+		// Without an END after this BEGIN, the input was cut off inside the key
+		// (or the marker is stray): redact through the end, so a truncated
+		// message cannot leak the key body. No later BEGIN has an END either.
 		if (!end.exec(value)) {
-			break
+			return sanitized + value.slice(copiedThrough, match.index) + REDACTED
 		}
 		sanitized += value.slice(copiedThrough, match.index) + REDACTED
 		copiedThrough = begin.lastIndex = end.lastIndex
@@ -188,11 +190,13 @@ export function sanitizeSensitiveString(value: string) {
 		redactPrivateKeyBlocks(value)
 			// Header values can contain multiple credentials (`Cookie: a=1; b=2`),
 			// so redact a quoted value or the whole remainder of the line.
+			// Closing quotes are optional: a value cut off before its closing quote
+			// is redacted through the end of the input instead of leaking.
 			// Patterns stay linear: the lookbehind (not \b, which never matches
 			// after `_`) covers namespaced keys such as `ZEEBE_CLIENT_SECRET`, and
 			// an unterminated `[` redacts to the end instead of backtracking.
 			.replace(
-				/(?<![a-z0-9])(authorization|proxy-authorization|cookie|set-cookie|x-api-key)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[[^\]]*\]?|[^\n"]*)/gi,
+				/(?<![a-z0-9])(authorization|proxy-authorization|cookie|set-cookie|x-api-key)(["']?\s*[:=]\s*)("(?:[^"\\]|\\[^])*"?|'(?:[^'\\]|\\[^])*'?|\[[^\]]*\]?|[^\n"]*)/gi,
 				`$1$2${REDACTED}`
 			)
 			// Keep the prose "basic authentication"; redact any other credential.
@@ -211,7 +215,7 @@ export function sanitizeSensitiveString(value: string) {
 					`${prefix}${protocol}${path}`
 			)
 			.replace(
-				/(?<![a-z0-9])(access[_-]?token|api[_-]?key|authorization|client[_-]?assertion|client[_-]?secret|cookie|id[_-]?token|password|passphrase|refresh[_-]?token|secret|token)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[[^\]]*\]?|[^\s&,;}]+)/gi,
+				/(?<![a-z0-9])(access[_-]?token|api[_-]?key|authorization|client[_-]?assertion|client[_-]?secret|cookie|id[_-]?token|password|passphrase|refresh[_-]?token|secret|token)(["']?\s*[:=]\s*)("(?:[^"\\]|\\[^])*"?|'(?:[^'\\]|\\[^])*'?|\[[^\]]*\]?|[^\s&,;}]+)/gi,
 				`$1$2${REDACTED}`
 			)
 	)
