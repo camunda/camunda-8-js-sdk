@@ -488,9 +488,37 @@ describe('CamundaSupportLogger redaction', () => {
 	})
 
 	it.each([
+		['an unterminated double-quoted header', '{"authorization":"CANARY_HEADER'],
+		['an unterminated single-quoted header', "{'cookie':'a=1; CANARY_COOKIE"],
+		[
+			'an unterminated double-quoted credential',
+			'{"password":"prefix CANARY_PASSWORD',
+		],
+		[
+			'an unterminated single-quoted credential',
+			"{'client_secret':'prefix CANARY_SECRET",
+		],
+		[
+			'a private key without an END marker',
+			'-----BEGIN PRIVATE KEY-----\nCANARY_PEM_BODY\nMIIEvQ',
+		],
+		[
+			'a private key after a complete one, without an END marker',
+			'-----BEGIN PRIVATE KEY-----\nfirst\n-----END PRIVATE KEY-----\n' +
+				'ok -----BEGIN RSA PRIVATE KEY-----\nCANARY_RSA_BODY',
+		],
+	])('redacts %s through the end of truncated input', (_name, input) => {
+		const output = sanitizeSensitiveString(input)
+		expect(output).not.toMatch(/CANARY|MIIEvQ|first/)
+		expect(output).toContain('[REDACTED]')
+	})
+
+	it.each([
 		['a long namespace identifier', 'a-'],
 		['unterminated private-key markers', '-----BEGIN PRIVATE KEY-----\n'],
 		['unterminated credential arrays', 'password:[ x '],
+		['unterminated quoted credentials', 'password:"x '],
+		['unterminated quoted headers', 'cookie:"x '],
 	])('sanitizes %s in linear time', (_name, unit) => {
 		const input = unit.repeat(ADVERSARIAL_INPUT_LENGTH / unit.length)
 		const start = performance.now()
