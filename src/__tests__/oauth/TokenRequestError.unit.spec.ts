@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'vitest'
 
-import { TokenRequestError } from '../../oauth/lib/TokenRequestError'
+import {
+	containsSecret,
+	TokenRequestError,
+} from '../../oauth/lib/TokenRequestError'
 
 const SECRET = 'canary-secret-value-123'
 
@@ -89,5 +92,35 @@ describe('TokenRequestError.from', () => {
 			expect(e.error ?? '').not.toContain(fragment)
 			expect(e.errorDescription ?? '').not.toContain(fragment)
 		}
+	})
+})
+
+describe('percent-escape case', () => {
+	const secret = 'CANARY/value+x y'
+	// encodeURIComponent gives CANARY%2Fvalue%2Bx%20y; servers may echo any case.
+	test.each([
+		['lowercase', 'CANARY%2fvalue%2bx%20y'],
+		['mixed-case', 'CANARY%2Fvalue%2bx+y'],
+	])('redacts a secret echoed with %s escapes', (_name, echoed) => {
+		expect(containsSecret(`invalid ${echoed}`, [secret])).toBe(true)
+		const clean = TokenRequestError.from(
+			{
+				response: {
+					statusCode: 400,
+					body: JSON.stringify({
+						error: 'invalid_client',
+						error_description: `bad secret ${echoed}`,
+					}),
+				},
+			},
+			'ctx',
+			[secret]
+		)
+		expect(clean.message).not.toContain('CANARY')
+		expect(clean.errorDescription ?? '').not.toContain('CANARY')
+	})
+
+	test('keeps other credential characters case-sensitive', () => {
+		expect(containsSecret('canary/VALUE+X Y', [secret])).toBe(false)
 	})
 })

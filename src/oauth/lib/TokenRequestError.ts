@@ -159,17 +159,50 @@ export function secretForms(
 	return [...needles].sort((a, b) => b.length - a.length)
 }
 
+/**
+ * A pattern matching every form of the secrets. Percent escapes are
+ * case-insensitive (`%2F` and `%2f` decode alike) and servers may echo either
+ * case, so their hex digits match in any case; every other character of a
+ * credential still matches exactly. Longest form first, as in `secretForms`.
+ */
+function secretPattern(
+	secrets: readonly (string | undefined)[],
+	flags: string
+): RegExp | undefined {
+	const forms = secretForms(secrets)
+	if (forms.length === 0) return undefined
+	const source = forms
+		.map((form) =>
+			form
+				.split(/(%[0-9A-Fa-f]{2})/)
+				.map((part, i) =>
+					i % 2 === 1
+						? `%${[...part.slice(1)]
+								.map((d) =>
+									/[a-f]/i.test(d)
+										? `[${d.toUpperCase()}${d.toLowerCase()}]`
+										: d
+								)
+								.join('')}`
+						: part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+				)
+				.join('')
+		)
+		.join('|')
+	return new RegExp(source, flags)
+}
+
 /** True if `text` contains any form of any of the secrets. */
 export function containsSecret(
 	text: string,
 	secrets: readonly (string | undefined)[]
 ): boolean {
-	return secretForms(secrets).some((n) => text.includes(n))
+	return secretPattern(secrets, '')?.test(text) ?? false
 }
 
 function redactor(secrets: readonly (string | undefined)[] = []) {
-	const list = secretForms(secrets)
-	return (text: string) => list.reduce((t, n) => t.split(n).join('***'), text)
+	const pattern = secretPattern(secrets, 'g')
+	return (text: string) => (pattern ? text.replace(pattern, '***') : text)
 }
 
 function asNumber(v: unknown) {

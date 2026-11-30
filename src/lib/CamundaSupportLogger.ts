@@ -185,38 +185,99 @@ function redactPrivateKeyBlocks(value: string) {
 	return sanitized + value.slice(copiedThrough)
 }
 
+// Keys match after a non-alphanumeric lookbehind (not \b, which never matches
+// after `_`), so namespaced keys such as `ZEEBE_CLIENT_SECRET` are covered.
+const HEADER_ASSIGNMENT =
+	/(?<![a-z0-9])(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)["']?\s*[:=]\s*/gi
+const CREDENTIAL_ASSIGNMENT =
+	/(?<![a-z0-9])(?:access[_-]?token|api[_-]?key|authorization|client[_-]?assertion|client[_-]?secret|cookie|id[_-]?token|password|passphrase|refresh[_-]?token|secret|token)["']?\s*[:=]\s*/gi
+// A quoted value, whose closing quote is optional: a value cut off before it
+// is redacted through the end of the input instead of leaking. Header values
+// can hold several credentials (`Cookie: a=1; b=2`), so an unquoted header
+// value runs to the end of the line.
+const QUOTED_VALUE = String.raw`"(?:[^"\\]|\\[^])*"?|'(?:[^'\\]|\\[^])*'?`
+const HEADER_VALUE = new RegExp(`${QUOTED_VALUE}|[^\\n"]*`, 'y')
+const CREDENTIAL_VALUE = new RegExp(`${QUOTED_VALUE}|[^\\s&,;}]+`, 'y')
+
+/**
+ * End of the array that starts at `start`: quote- and nesting-aware, so a `]`
+ * inside a string or a nested array does not end it, and a truncated array
+ * runs to the end of the input. One forward scan.
+ */
+function arrayEnd(value: string, start: number) {
+	let depth = 0
+	let quote: string | undefined
+	for (let i = start; i < value.length; i++) {
+		const c = value[i]
+		if (quote) {
+			if (c === '\\') i++
+			else if (c === quote) quote = undefined
+		} else if (c === '"' || c === "'") quote = c
+		else if (c === '[') depth++
+		else if (c === ']' && --depth === 0) return i + 1
+	}
+	return value.length
+}
+
+/**
+ * Redacts the value of every `key: value` assignment matched by `assignment`.
+ * Scanning resumes after each redacted value, so the work stays linear.
+ */
+function redactAssignments(
+	value: string,
+	assignment: RegExp,
+	valuePattern: RegExp
+) {
+	let sanitized = ''
+	let copiedThrough = 0
+	assignment.lastIndex = 0
+	for (
+		let match = assignment.exec(value);
+		match;
+		match = assignment.exec(value)
+	) {
+		const start = assignment.lastIndex
+		let end: number
+		if (value[start] === '[') {
+			end = arrayEnd(value, start)
+		} else {
+			valuePattern.lastIndex = start
+			const found = valuePattern.exec(value)
+			if (!found) continue
+			end = start + found[0].length
+		}
+		sanitized += value.slice(copiedThrough, start) + REDACTED
+		copiedThrough = end
+		assignment.lastIndex = Math.max(end, start + 1)
+	}
+	return sanitized + value.slice(copiedThrough)
+}
+
 export function sanitizeSensitiveString(value: string) {
+	const withoutHeaders = redactAssignments(
+		redactPrivateKeyBlocks(value),
+		HEADER_ASSIGNMENT,
+		HEADER_VALUE
+	)
+	// Keep the prose "basic authentication"; redact any other credential.
+	// Runs before credential assignments, so `token: Bearer x` loses `x` too.
+	const withoutSchemes = withoutHeaders.replace(
+		/\b(Basic|Bearer)\s+([A-Za-z0-9._~+/=-]+)/gi,
+		(match, scheme: string, credential: string) =>
+			scheme.toLowerCase() === 'basic' &&
+			credential.toLowerCase() === 'authentication'
+				? match
+				: `${scheme} ${REDACTED}`
+	)
+	// Credentials before URLs: rewriting a URL inside a quoted credential would
+	// drop its closing quote, and the value would then run to the end.
 	return (
-		redactPrivateKeyBlocks(value)
-			// Header values can contain multiple credentials (`Cookie: a=1; b=2`),
-			// so redact a quoted value or the whole remainder of the line.
-			// Closing quotes are optional: a value cut off before its closing quote
-			// is redacted through the end of the input instead of leaking.
-			// Patterns stay linear: the lookbehind (not \b, which never matches
-			// after `_`) covers namespaced keys such as `ZEEBE_CLIENT_SECRET`, and
-			// an unterminated `[` redacts to the end instead of backtracking.
-			.replace(
-				/(?<![a-z0-9])(authorization|proxy-authorization|cookie|set-cookie|x-api-key)(["']?\s*[:=]\s*)("(?:[^"\\]|\\[^])*"?|'(?:[^'\\]|\\[^])*'?|\[[^\]]*\]?|[^\n"]*)/gi,
-				`$1$2${REDACTED}`
-			)
-			// Keep the prose "basic authentication"; redact any other credential.
-			.replace(
-				/\b(Basic|Bearer)\s+([A-Za-z0-9._~+/=-]+)/gi,
-				(match, scheme: string, credential: string) =>
-					scheme.toLowerCase() === 'basic' &&
-					credential.toLowerCase() === 'authentication'
-						? match
-						: `${scheme} ${REDACTED}`
-			)
+		redactAssignments(withoutSchemes, CREDENTIAL_ASSIGNMENT, CREDENTIAL_VALUE)
 			// Start only at a scheme boundary to stay linear; strip all userinfo.
 			.replace(
 				/(?<![a-z0-9+.-])([0-9+.-]*)([a-z][a-z0-9+.-]*:\/\/)([^/?#\s]*@)?([^\s?#]+)(\?[^\s#]*)?(#[^\s]*)?/gi,
 				(_match, prefix, protocol, _userinfo, path) =>
 					`${prefix}${protocol}${path}`
-			)
-			.replace(
-				/(?<![a-z0-9])(access[_-]?token|api[_-]?key|authorization|client[_-]?assertion|client[_-]?secret|cookie|id[_-]?token|password|passphrase|refresh[_-]?token|secret|token)(["']?\s*[:=]\s*)("(?:[^"\\]|\\[^])*"?|'(?:[^'\\]|\\[^])*'?|\[[^\]]*\]?|[^\s&,;}]+)/gi,
-				`$1$2${REDACTED}`
 			)
 	)
 }
