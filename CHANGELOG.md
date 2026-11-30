@@ -1,3 +1,10 @@
+# [8.9.0-alpha.30](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.29...v8.9.0-alpha.30) (2026-11-30)
+
+
+### Bug Fixes
+
+* **security:** close truncation, nested-array and percent-escape gaps in credential redaction ([#930](https://github.com/camunda/camunda-8-js-sdk/issues/930)) ([c8895d4](https://github.com/camunda/camunda-8-js-sdk/commit/c8895d43f99c889bdc8dca9aa9b1d73b8daee055))
+
 # [8.9.0-alpha.29](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.28...v8.9.0-alpha.29) (2026-11-29)
 
 
