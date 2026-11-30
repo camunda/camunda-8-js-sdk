@@ -488,11 +488,129 @@ describe('CamundaSupportLogger redaction', () => {
 	})
 
 	it.each([
-		['a long namespace identifier', 'a-'],
-		['unterminated private-key markers', '-----BEGIN PRIVATE KEY-----\n'],
-		['unterminated credential arrays', 'password:[ x '],
-	])('sanitizes %s in linear time', (_name, unit) => {
-		const input = unit.repeat(ADVERSARIAL_INPUT_LENGTH / unit.length)
+		['an unterminated double-quoted header', '{"authorization":"CANARY_HEADER'],
+		['an unterminated single-quoted header', "{'cookie':'a=1; CANARY_COOKIE"],
+		[
+			'an unterminated double-quoted credential',
+			'{"password":"prefix CANARY_PASSWORD',
+		],
+		[
+			'an unterminated single-quoted credential',
+			"{'client_secret':'prefix CANARY_SECRET",
+		],
+		[
+			'a private key without an END marker',
+			'-----BEGIN PRIVATE KEY-----\nCANARY_PEM_BODY\nMIIEvQ',
+		],
+		[
+			'a private key after a complete one, without an END marker',
+			'-----BEGIN PRIVATE KEY-----\nfirst\n-----END PRIVATE KEY-----\n' +
+				'ok -----BEGIN RSA PRIVATE KEY-----\nCANARY_RSA_BODY',
+		],
+	])('redacts %s through the end of truncated input', (_name, input) => {
+		const output = sanitizeSensitiveString(input)
+		expect(output).not.toMatch(/CANARY|MIIEvQ|first/)
+		expect(output).toContain('[REDACTED]')
+	})
+
+	it.each([
+		[
+			'a quoted header array with `]` inside a value',
+			'{"cookie":["session=prefix]CANARY_COOKIE"]}',
+		],
+		[
+			'a nested credential array',
+			'{"access_token":[["first"],"CANARY_TOKEN"]}',
+		],
+		['a truncated credential array', '{"password":["a", "CANARY_PW'],
+	])('redacts %s through its closing bracket', (_name, input) => {
+		const output = sanitizeSensitiveString(input)
+		expect(output).not.toMatch(/CANARY|first/)
+		expect(output).toContain('[REDACTED]')
+	})
+
+	it('ends an array at its own closing bracket', () => {
+		expect(
+			sanitizeSensitiveString('{"token":["a]",["b"]],"status":"failed"}')
+		).toBe('{"token":[REDACTED],"status":"failed"}')
+	})
+
+	it.each([
+		[
+			'a credential-like assignment in a URL authority',
+			'GET https://CANARY_USER:password=x@api.example.test/v1/jobs failed',
+		],
+		[
+			'a cookie header with an interior quote',
+			'Cookie: session="CANARY_COOKIE"; refresh=CANARY_REFRESH',
+		],
+		[
+			'a cookie header whose value starts with a quote',
+			'Cookie: "CANARY_A"; session=CANARY_SESSION',
+		],
+		[
+			'a set-cookie header whose value starts with a quote',
+			"Set-Cookie: 'CANARY_A' ; sid=CANARY_SID",
+		],
+	])('redacts %s', (_name, input) => {
+		expect(sanitizeSensitiveString(input)).not.toContain('CANARY')
+	})
+
+	it.each([
+		[
+			'an object-valued credential',
+			'{"client_secret": { "value": "CANARY_X" }}',
+		],
+		['a nested object credential', 'password={"a": {"b": "CANARY_X"}, "c": 1}'],
+		['an object holding an array', 'token: {"v": ["a", "CANARY_X"]}'],
+		['a truncated object credential', '{"secret": { "value": "CANARY_X'],
+		['cookies after an object-valued header', 'Cookie: {"a": 1}; sid=CANARY_X'],
+		['an object-valued header', 'cookie: { "a": "x",\n "b": "CANARY_X" }'],
+	])('redacts %s through its closing brace', (_name, input) => {
+		const output = sanitizeSensitiveString(input)
+		expect(output).not.toContain('CANARY')
+		expect(output).toContain('[REDACTED]')
+	})
+
+	it('ends an object at its own closing brace', () => {
+		expect(
+			sanitizeSensitiveString(
+				'{"client_secret": { "value": "a}", "n": {"x": 1}}, "status":"failed"}'
+			)
+		).toBe('{"client_secret": [REDACTED], "status":"failed"}')
+	})
+
+	it('keeps JSON fields after a quoted cookie value', () => {
+		expect(sanitizeSensitiveString('{"cookie":"v","status":"failed"}')).toBe(
+			'{"cookie":[REDACTED],"status":"failed"}'
+		)
+	})
+
+	it('keeps diagnostics after a quoted credential that holds a URL', () => {
+		expect(
+			sanitizeSensitiveString(
+				'password:"https://example.test/?a=b" status=failed requestId=123'
+			)
+		).toBe('password:[REDACTED] status=failed requestId=123')
+	})
+
+	it.each([
+		['a long namespace identifier', '', 'a-'],
+		['unterminated private-key markers', '', '-----BEGIN PRIVATE KEY-----\n'],
+		['unterminated credential arrays', '', 'password:[ x '],
+		['repeated quoted credentials', '', 'password:"x '],
+		['repeated quoted headers', '', 'cookie:"x '],
+		// The key and opening quote once, then one long unterminated value.
+		['a long unterminated quoted credential', 'password:"', 'x '],
+		['a long unterminated quoted header', 'cookie:"', 'x '],
+		['a long unterminated nested array', 'token:[', '["x", '],
+		['unterminated credential objects', '', 'password:{ x '],
+		['a long unterminated nested object', 'token:{', '{"x": '],
+		['a long unterminated mixed nesting', 'secret:', '[{"x": '],
+		['quoted headers followed by spaces', '', 'cookie:"x"   '],
+		['quoted headers followed by cookies', '', 'cookie:"x"; a=1 '],
+	])('sanitizes %s in linear time', (_name, prefix, unit) => {
+		const input = prefix + unit.repeat(ADVERSARIAL_INPUT_LENGTH / unit.length)
 		const start = performance.now()
 		sanitizeSensitiveString(input)
 		expect(performance.now() - start).toBeLessThan(SANITIZE_BUDGET_MS)

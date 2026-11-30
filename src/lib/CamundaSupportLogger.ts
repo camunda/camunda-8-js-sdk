@@ -173,9 +173,11 @@ function redactPrivateKeyBlocks(value: string) {
 	let copiedThrough = 0
 	for (let match = begin.exec(value); match; match = begin.exec(value)) {
 		end.lastIndex = begin.lastIndex
-		// Without an END after this BEGIN, no later BEGIN has one either.
+		// Without an END after this BEGIN, the input was cut off inside the key
+		// (or the marker is stray): redact through the end, so a truncated
+		// message cannot leak the key body. No later BEGIN has an END either.
 		if (!end.exec(value)) {
-			break
+			return sanitized + value.slice(copiedThrough, match.index) + REDACTED
 		}
 		sanitized += value.slice(copiedThrough, match.index) + REDACTED
 		copiedThrough = begin.lastIndex = end.lastIndex
@@ -183,36 +185,112 @@ function redactPrivateKeyBlocks(value: string) {
 	return sanitized + value.slice(copiedThrough)
 }
 
+// Keys match after a non-alphanumeric lookbehind (not \b, which never matches
+// after `_`), so namespaced keys such as `ZEEBE_CLIENT_SECRET` are covered.
+const HEADER_ASSIGNMENT =
+	/(?<![a-z0-9])(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)["']?\s*[:=]\s*/gi
+const CREDENTIAL_ASSIGNMENT =
+	/(?<![a-z0-9])(?:access[_-]?token|api[_-]?key|authorization|client[_-]?assertion|client[_-]?secret|cookie|id[_-]?token|password|passphrase|refresh[_-]?token|secret|token)["']?\s*[:=]\s*/gi
+// A quoted value, whose closing quote is optional: a value cut off before it
+// is redacted through the end of the input instead of leaking. Header values
+// can hold several credentials (`Cookie: a=1; b=2`, even `a="x"; b=2`), so an
+// unquoted header value runs to the end of the line, quotes included. A
+// quoted header value followed by `;` (`Cookie: "x"; sid=y`) also runs to the
+// end of the line, while a JSON value (`"cookie":"v","x":1`) stops at its quote.
+const QUOTED_VALUE = String.raw`"(?:[^"\\]|\\[^])*"?|'(?:[^'\\]|\\[^])*'?`
+const HEADER_VALUE = new RegExp(
+	`(?:${QUOTED_VALUE})(?:[ \\t]*;[^\\n]*)?|[^\\n]*`,
+	'y'
+)
+const CREDENTIAL_VALUE = new RegExp(`${QUOTED_VALUE}|[^\\s&,;}]+`, 'y')
+
+/**
+ * End of the array or object that starts at `start`: quote- and
+ * nesting-aware, so a `]` or `}` inside a string or a nested value does not
+ * end it, and a truncated value runs to the end of the input. One forward scan.
+ */
+function bracketEnd(value: string, start: number) {
+	let depth = 0
+	let quote: string | undefined
+	for (let i = start; i < value.length; i++) {
+		const c = value[i]
+		if (quote) {
+			if (c === '\\') i++
+			else if (c === quote) quote = undefined
+		} else if (c === '"' || c === "'") quote = c
+		else if (c === '[' || c === '{') depth++
+		else if ((c === ']' || c === '}') && --depth === 0) return i + 1
+	}
+	return value.length
+}
+
+/**
+ * Redacts the value of every `key: value` assignment matched by `assignment`.
+ * Scanning resumes after each redacted value, so the work stays linear.
+ */
+function redactAssignments(
+	value: string,
+	assignment: RegExp,
+	valuePattern: RegExp
+) {
+	let sanitized = ''
+	let copiedThrough = 0
+	assignment.lastIndex = 0
+	for (
+		let match = assignment.exec(value);
+		match;
+		match = assignment.exec(value)
+	) {
+		const start = assignment.lastIndex
+		valuePattern.lastIndex = start
+		const found = valuePattern.exec(value)
+		let end = found ? start + found[0].length : start
+		// A bracketed value ends at its own closing bracket, but never before
+		// the value pattern's end (a header still runs to the end of its line).
+		if (value[start] === '[' || value[start] === '{') {
+			end = Math.max(end, bracketEnd(value, start))
+		}
+		if (end === start) continue
+		sanitized += value.slice(copiedThrough, start) + REDACTED
+		copiedThrough = end
+		assignment.lastIndex = Math.max(end, start + 1)
+	}
+	return sanitized + value.slice(copiedThrough)
+}
+
 export function sanitizeSensitiveString(value: string) {
+	// Userinfo first: an assignment inside it (`https://user:password=x@host`)
+	// would otherwise consume the `@` and leave the user name in place. Starts
+	// only at a scheme boundary and stops at quotes, so it stays linear and
+	// keeps quoted-value boundaries intact.
+	const withoutUserinfo = redactPrivateKeyBlocks(value).replace(
+		/(?<![a-z0-9+.-])([0-9+.-]*)([a-z][a-z0-9+.-]*:\/\/)[^/?#\s"']*@/gi,
+		'$1$2'
+	)
+	const withoutHeaders = redactAssignments(
+		withoutUserinfo,
+		HEADER_ASSIGNMENT,
+		HEADER_VALUE
+	)
+	// Keep the prose "basic authentication"; redact any other credential.
+	// Runs before credential assignments, so `token: Bearer x` loses `x` too.
+	const withoutSchemes = withoutHeaders.replace(
+		/\b(Basic|Bearer)\s+([A-Za-z0-9._~+/=-]+)/gi,
+		(match, scheme: string, credential: string) =>
+			scheme.toLowerCase() === 'basic' &&
+			credential.toLowerCase() === 'authentication'
+				? match
+				: `${scheme} ${REDACTED}`
+	)
+	// Credentials before URLs: rewriting a URL inside a quoted credential would
+	// drop its closing quote, and the value would then run to the end.
 	return (
-		redactPrivateKeyBlocks(value)
-			// Header values can contain multiple credentials (`Cookie: a=1; b=2`),
-			// so redact a quoted value or the whole remainder of the line.
-			// Patterns stay linear: the lookbehind (not \b, which never matches
-			// after `_`) covers namespaced keys such as `ZEEBE_CLIENT_SECRET`, and
-			// an unterminated `[` redacts to the end instead of backtracking.
-			.replace(
-				/(?<![a-z0-9])(authorization|proxy-authorization|cookie|set-cookie|x-api-key)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[[^\]]*\]?|[^\n"]*)/gi,
-				`$1$2${REDACTED}`
-			)
-			// Keep the prose "basic authentication"; redact any other credential.
-			.replace(
-				/\b(Basic|Bearer)\s+([A-Za-z0-9._~+/=-]+)/gi,
-				(match, scheme: string, credential: string) =>
-					scheme.toLowerCase() === 'basic' &&
-					credential.toLowerCase() === 'authentication'
-						? match
-						: `${scheme} ${REDACTED}`
-			)
-			// Start only at a scheme boundary to stay linear; strip all userinfo.
+		redactAssignments(withoutSchemes, CREDENTIAL_ASSIGNMENT, CREDENTIAL_VALUE)
+			// Start only at a scheme boundary to stay linear; strip query and fragment.
 			.replace(
 				/(?<![a-z0-9+.-])([0-9+.-]*)([a-z][a-z0-9+.-]*:\/\/)([^/?#\s]*@)?([^\s?#]+)(\?[^\s#]*)?(#[^\s]*)?/gi,
 				(_match, prefix, protocol, _userinfo, path) =>
 					`${prefix}${protocol}${path}`
-			)
-			.replace(
-				/(?<![a-z0-9])(access[_-]?token|api[_-]?key|authorization|client[_-]?assertion|client[_-]?secret|cookie|id[_-]?token|password|passphrase|refresh[_-]?token|secret|token)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[[^\]]*\]?|[^\s&,;}]+)/gi,
-				`$1$2${REDACTED}`
 			)
 	)
 }

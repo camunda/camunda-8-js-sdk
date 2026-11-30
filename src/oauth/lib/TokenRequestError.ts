@@ -159,17 +159,80 @@ export function secretForms(
 	return [...needles].sort((a, b) => b.length - a.length)
 }
 
+const escapeRegExp = (text: string) =>
+	text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * A pattern matching every form of the secrets. Percent escapes are
+ * case-insensitive (`%2F` and `%2f` decode alike) and servers may echo either
+ * case, so in the encoded forms their hex digits match in any case. The raw
+ * secret, and every other character, still match exactly: a literal `%2F` in
+ * a raw secret is credential text, not an escape. In an encoded form every
+ * `%` starts an escape, since a literal `%` is itself encoded as `%25`.
+ * Longest form first, as in `secretForms`.
+ */
+function secretPattern(
+	secrets: readonly (string | undefined)[],
+	flags: string
+): RegExp | undefined {
+	const raw = new Set(secrets.filter((s): s is string => !!s))
+	const forms = secretForms(secrets)
+	if (forms.length === 0) return undefined
+	const source = forms
+		.map((form) =>
+			raw.has(form)
+				? escapeRegExp(form)
+				: form
+						.split(/(%[0-9A-F]{2})/)
+						.map((part, i) =>
+							i % 2 === 1
+								? `%${[...part.slice(1)]
+										.map((d) =>
+											/[A-F]/.test(d) ? `[${d}${d.toLowerCase()}]` : d
+										)
+										.join('')}`
+								: escapeRegExp(part)
+						)
+						.join('')
+		)
+		.join('|')
+	return new RegExp(source, flags)
+}
+
 /** True if `text` contains any form of any of the secrets. */
 export function containsSecret(
 	text: string,
 	secrets: readonly (string | undefined)[]
 ): boolean {
-	return secretForms(secrets).some((n) => text.includes(n))
+	return secretPattern(secrets, '')?.test(text) ?? false
 }
 
+/**
+ * Redacts the union of every match of every form, so overlapping secrets
+ * (`abcdef` and `defghi` in `abcdefghi`) are both removed. A lookahead finds
+ * the longest form starting at each position, overlaps included.
+ */
 function redactor(secrets: readonly (string | undefined)[] = []) {
-	const list = secretForms(secrets)
-	return (text: string) => list.reduce((t, n) => t.split(n).join('***'), text)
+	const pattern = secretPattern(secrets, '')
+	if (!pattern) return (text: string) => text
+	const anyStart = new RegExp(`(?=(${pattern.source}))`, 'g')
+	return (text: string) => {
+		let result = ''
+		let copiedThrough = 0
+		let coveredTo = -1
+		for (const m of text.matchAll(anyStart)) {
+			const start = m.index ?? 0
+			const end = start + m[1].length
+			if (start > coveredTo) {
+				if (coveredTo >= 0) result += '***'
+				result += text.slice(copiedThrough, start)
+				coveredTo = end
+			} else coveredTo = Math.max(coveredTo, end)
+			copiedThrough = coveredTo
+		}
+		if (coveredTo >= 0) result += '***'
+		return result + text.slice(copiedThrough)
+	}
 }
 
 function asNumber(v: unknown) {
