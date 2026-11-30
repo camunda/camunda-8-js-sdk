@@ -205,7 +205,9 @@ describe.skipIf(skipOnWindows)(
 			const cacheDir = makeTmpDir('oauth-925-foreign-')
 			// Make the directory look foreign: the provider sees another uid.
 			const realUid = process.getuid!()
-			vi.spyOn(process, 'getuid').mockReturnValue(realUid + 1)
+			vi.spyOn(process as { getuid: () => number }, 'getuid').mockReturnValue(
+				realUid + 1
+			)
 
 			const server = startTokenServer()
 			try {

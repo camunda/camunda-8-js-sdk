@@ -125,12 +125,12 @@ export class TokenRequestError extends Error {
 							? `: ${sanitizeSensitiveString(errorDescription)}`
 							: ''
 					}`
-				: code ??
+				: (code ??
 					(e instanceof Error && e.name === 'SyntaxError'
 						? 'response is not valid JSON'
 						: e instanceof Error
 							? sanitizeSensitiveString(firstLine(scrub(e.message)))
-							: 'unknown error')
+							: 'unknown error'))
 		return new TokenRequestError(`${context}: ${reason}`, {
 			statusCode,
 			code,

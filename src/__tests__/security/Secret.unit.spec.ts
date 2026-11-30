@@ -191,9 +191,8 @@ describe('Secret review fixes (PR #918)', () => {
 		process.env.ZEEBE_CLIENT_SECRET = CANARY
 		try {
 			vi.resetModules()
-			const { CamundaEnvironmentVariables } = await import(
-				'../../lib/Configuration'
-			)
+			const { CamundaEnvironmentVariables } =
+				await import('../../lib/Configuration')
 			expect(JSON.stringify(CamundaEnvironmentVariables)).not.toContain(CANARY)
 			expect(
 				util.inspect(CamundaEnvironmentVariables, { depth: 5 })

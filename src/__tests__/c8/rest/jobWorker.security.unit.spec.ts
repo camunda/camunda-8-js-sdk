@@ -177,8 +177,8 @@ describe('REST job worker error logging', () => {
 		await worker.stop()
 
 		expect(cancel).toHaveBeenCalledOnce()
-		const cancellationLog = memoryLogger.calls.find(
-			(call) => call.message?.startsWith('Error while cancelling active poll:')
+		const cancellationLog = memoryLogger.calls.find((call) =>
+			call.message?.startsWith('Error while cancelling active poll:')
 		)
 		expect(cancellationLog?.message).toContain('[REDACTED]')
 		expect(cancellationLog?.metadata[0]).toMatchObject({

@@ -18,7 +18,7 @@ import path from 'path'
 
 const isPosix = process.platform !== 'win32'
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0
-const O_NONBLOCK = isPosix ? fs.constants.O_NONBLOCK ?? 0 : 0
+const O_NONBLOCK = isPosix ? (fs.constants.O_NONBLOCK ?? 0) : 0
 const GROUP_OTHER = 0o077
 const GROUP_OTHER_WRITE = 0o022
 const STICKY = 0o1000
