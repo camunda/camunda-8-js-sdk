@@ -1,3 +1,10 @@
+## [8.8.26](https://github.com/camunda/camunda-8-js-sdk/compare/v8.8.25...v8.8.26) (2026-11-30)
+
+
+### Bug Fixes
+
+* **security:** backport credential log redaction and token cache hardening to 8.8 ([#929](https://github.com/camunda/camunda-8-js-sdk/issues/929)) ([7799410](https://github.com/camunda/camunda-8-js-sdk/commit/7799410934670deb659cf9b43a556b145b5b6f8c)), closes [#912](https://github.com/camunda/camunda-8-js-sdk/issues/912) [PKCS#8](https://github.com/PKCS/issues/8) [#13](https://github.com/camunda/camunda-8-js-sdk/issues/13) [#916](https://github.com/camunda/camunda-8-js-sdk/issues/916) [#914](https://github.com/camunda/camunda-8-js-sdk/issues/914)
+
 ## [8.8.25](https://github.com/camunda/camunda-8-js-sdk/compare/v8.8.24...v8.8.25) (2026-11-25)
 
 
