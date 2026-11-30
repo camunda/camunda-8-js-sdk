@@ -556,6 +556,30 @@ describe('CamundaSupportLogger redaction', () => {
 		expect(sanitizeSensitiveString(input)).not.toContain('CANARY')
 	})
 
+	it.each([
+		[
+			'an object-valued credential',
+			'{"client_secret": { "value": "CANARY_X" }}',
+		],
+		['a nested object credential', 'password={"a": {"b": "CANARY_X"}, "c": 1}'],
+		['an object holding an array', 'token: {"v": ["a", "CANARY_X"]}'],
+		['a truncated object credential', '{"secret": { "value": "CANARY_X'],
+		['cookies after an object-valued header', 'Cookie: {"a": 1}; sid=CANARY_X'],
+		['an object-valued header', 'cookie: { "a": "x",\n "b": "CANARY_X" }'],
+	])('redacts %s through its closing brace', (_name, input) => {
+		const output = sanitizeSensitiveString(input)
+		expect(output).not.toContain('CANARY')
+		expect(output).toContain('[REDACTED]')
+	})
+
+	it('ends an object at its own closing brace', () => {
+		expect(
+			sanitizeSensitiveString(
+				'{"client_secret": { "value": "a}", "n": {"x": 1}}, "status":"failed"}'
+			)
+		).toBe('{"client_secret": [REDACTED], "status":"failed"}')
+	})
+
 	it('keeps JSON fields after a quoted cookie value', () => {
 		expect(sanitizeSensitiveString('{"cookie":"v","status":"failed"}')).toBe(
 			'{"cookie":[REDACTED],"status":"failed"}'
@@ -580,6 +604,9 @@ describe('CamundaSupportLogger redaction', () => {
 		['a long unterminated quoted credential', 'password:"', 'x '],
 		['a long unterminated quoted header', 'cookie:"', 'x '],
 		['a long unterminated nested array', 'token:[', '["x", '],
+		['unterminated credential objects', '', 'password:{ x '],
+		['a long unterminated nested object', 'token:{', '{"x": '],
+		['a long unterminated mixed nesting', 'secret:', '[{"x": '],
 		['quoted headers followed by spaces', '', 'cookie:"x"   '],
 		['quoted headers followed by cookies', '', 'cookie:"x"; a=1 '],
 	])('sanitizes %s in linear time', (_name, prefix, unit) => {

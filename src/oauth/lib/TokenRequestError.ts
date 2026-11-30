@@ -207,9 +207,32 @@ export function containsSecret(
 	return secretPattern(secrets, '')?.test(text) ?? false
 }
 
+/**
+ * Redacts the union of every match of every form, so overlapping secrets
+ * (`abcdef` and `defghi` in `abcdefghi`) are both removed. A lookahead finds
+ * the longest form starting at each position, overlaps included.
+ */
 function redactor(secrets: readonly (string | undefined)[] = []) {
-	const pattern = secretPattern(secrets, 'g')
-	return (text: string) => (pattern ? text.replace(pattern, '***') : text)
+	const pattern = secretPattern(secrets, '')
+	if (!pattern) return (text: string) => text
+	const anyStart = new RegExp(`(?=(${pattern.source}))`, 'g')
+	return (text: string) => {
+		let result = ''
+		let copiedThrough = 0
+		let coveredTo = -1
+		for (const m of text.matchAll(anyStart)) {
+			const start = m.index ?? 0
+			const end = start + m[1].length
+			if (start > coveredTo) {
+				if (coveredTo >= 0) result += '***'
+				result += text.slice(copiedThrough, start)
+				coveredTo = end
+			} else coveredTo = Math.max(coveredTo, end)
+			copiedThrough = coveredTo
+		}
+		if (coveredTo >= 0) result += '***'
+		return result + text.slice(copiedThrough)
+	}
 }
 
 function asNumber(v: unknown) {
