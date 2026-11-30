@@ -194,9 +194,14 @@ const CREDENTIAL_ASSIGNMENT =
 // A quoted value, whose closing quote is optional: a value cut off before it
 // is redacted through the end of the input instead of leaking. Header values
 // can hold several credentials (`Cookie: a=1; b=2`, even `a="x"; b=2`), so an
-// unquoted header value runs to the end of the line, quotes included.
+// unquoted header value runs to the end of the line, quotes included. A
+// quoted header value followed by `;` (`Cookie: "x"; sid=y`) also runs to the
+// end of the line, while a JSON value (`"cookie":"v","x":1`) stops at its quote.
 const QUOTED_VALUE = String.raw`"(?:[^"\\]|\\[^])*"?|'(?:[^'\\]|\\[^])*'?`
-const HEADER_VALUE = new RegExp(`${QUOTED_VALUE}|[^\\n]*`, 'y')
+const HEADER_VALUE = new RegExp(
+	`(?:${QUOTED_VALUE})(?:[ \\t]*;[^\\n]*)?|[^\\n]*`,
+	'y'
+)
 const CREDENTIAL_VALUE = new RegExp(`${QUOTED_VALUE}|[^\\s&,;}]+`, 'y')
 
 /**

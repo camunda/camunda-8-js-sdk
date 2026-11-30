@@ -544,8 +544,22 @@ describe('CamundaSupportLogger redaction', () => {
 			'a cookie header with an interior quote',
 			'Cookie: session="CANARY_COOKIE"; refresh=CANARY_REFRESH',
 		],
+		[
+			'a cookie header whose value starts with a quote',
+			'Cookie: "CANARY_A"; session=CANARY_SESSION',
+		],
+		[
+			'a set-cookie header whose value starts with a quote',
+			"Set-Cookie: 'CANARY_A' ; sid=CANARY_SID",
+		],
 	])('redacts %s', (_name, input) => {
 		expect(sanitizeSensitiveString(input)).not.toContain('CANARY')
+	})
+
+	it('keeps JSON fields after a quoted cookie value', () => {
+		expect(sanitizeSensitiveString('{"cookie":"v","status":"failed"}')).toBe(
+			'{"cookie":[REDACTED],"status":"failed"}'
+		)
 	})
 
 	it('keeps diagnostics after a quoted credential that holds a URL', () => {
@@ -566,6 +580,8 @@ describe('CamundaSupportLogger redaction', () => {
 		['a long unterminated quoted credential', 'password:"', 'x '],
 		['a long unterminated quoted header', 'cookie:"', 'x '],
 		['a long unterminated nested array', 'token:[', '["x", '],
+		['quoted headers followed by spaces', '', 'cookie:"x"   '],
+		['quoted headers followed by cookies', '', 'cookie:"x"; a=1 '],
 	])('sanitizes %s in linear time', (_name, prefix, unit) => {
 		const input = prefix + unit.repeat(ADVERSARIAL_INPUT_LENGTH / unit.length)
 		const start = performance.now()
