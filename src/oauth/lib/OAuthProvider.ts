@@ -1,4 +1,4 @@
-import { pbkdf2Sync, randomUUID } from 'crypto'
+import { createHash, pbkdf2Sync, randomUUID } from 'crypto'
 import * as fs from 'fs'
 import * as os from 'os'
 import path from 'path'
@@ -11,18 +11,28 @@ import { getLogger, Logger } from '../../c8/lib/C8Logger'
 import {
 	beforeCallHook,
 	CamundaEnvironmentConfigurator,
-	CamundaPlatform8Configuration,
 	createUserAgentString,
-	DeepPartial,
+	CamundaConfigurationInput,
 	GetCustomCertificateBuffer,
 	gotBeforeErrorHook,
 	gotBeforeRetryHook,
 	GotRetryConfig,
 	RequireConfiguration,
 } from '../../lib'
+import { Secret, revealSecret, toSecret } from '../../lib/Secret'
 import { IHeadersProvider, Token, TokenError } from '../index'
+import { errorForLogging } from '../../lib/CamundaSupportLogger'
 
 import { HeadersPromise, TokenGrantAudienceType } from './IHeadersProvider'
+import {
+	CacheDirCheck,
+	fileNamePart,
+	isSymlink,
+	prepareCacheDir,
+	readSecureFile,
+	writeSecureFile,
+} from './SecureFileCache'
+import { containsSecret, TokenRequestError } from './TokenRequestError'
 
 const trace = debug('camunda:oauth')
 
@@ -58,11 +68,20 @@ export class OAuthProvider implements IHeadersProvider {
 	private static instances: OAuthProvider[] = []
 	private cacheDir: string
 	private authServerUrl: string
-	private mTLSPrivateKey: string | undefined
+	readonly #mTLSPrivateKey: Secret | undefined
 	private mTLSCertChain: string | undefined
 	private clientId: string | undefined
-	private clientSecret: string | undefined
+	readonly #clientSecret: Secret | undefined
 	private useFileCache: boolean
+	/**
+	 * Cache files this instance rejected, by path, with a SHA-256 fingerprint
+	 * of the contents it read (undefined when the read itself failed).
+	 * A rejected file is never deleted: another process may publish a fresh
+	 * token (atomic rename) at any moment, and a delete could remove it. The
+	 * file is skipped only while its contents are unchanged; inodes are not
+	 * used because a replacement file can reuse a freed inode.
+	 */
+	private rejectedCacheFiles = new Map<string, string | undefined>()
 	public tokenCache: { [key: string]: Token } = {}
 	private failed = false
 	private failureCount = 0
@@ -77,7 +96,7 @@ export class OAuthProvider implements IHeadersProvider {
 	private scope: string | undefined
 	private audienceMap: { [K in TokenGrantAudienceType]: string }
 	private consoleClientId: string | undefined
-	private consoleClientSecret: string | undefined
+	readonly #consoleClientSecret: Secret | undefined
 	private isCamundaSaaS: boolean
 	private camundaModelerOAuthAudience: string | undefined
 	private refreshWindow: number
@@ -92,16 +111,43 @@ export class OAuthProvider implements IHeadersProvider {
 	 */
 	public static clearCacheDir(dir?: string) {
 		const cacheDir = dir ?? OAuthProvider.defaultTokenCache
-		if (fs.existsSync(cacheDir)) {
+		// A symlinked cache dir is resolved by providers, so they keep using the
+		// target after the link is gone. Remove the cached tokens from the target
+		// too (only our token files: the target may hold unrelated data).
+		// Only a missing path or dangling link is ignored; any other failure
+		// (e.g. EACCES deleting a token) propagates before the link is removed,
+		// so callers never see success while the tokens remain readable.
+		const isMissing = (e: unknown) =>
+			['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException)?.code ?? '')
+		let target: string | undefined
+		try {
+			if (fs.lstatSync(cacheDir).isSymbolicLink()) {
+				target = fs.realpathSync(cacheDir)
+			}
+		} catch (e) {
+			if (!isMissing(e)) throw e
+		}
+		if (target !== undefined) {
+			let files: string[] = []
+			try {
+				files = fs.readdirSync(target)
+			} catch (e) {
+				if (!isMissing(e)) throw e
+			}
+			for (const file of files) {
+				if (file.startsWith('oauth-token-') && file.endsWith('.json')) {
+					fs.rmSync(path.join(target, file), { force: true })
+				}
+			}
+		}
+		if (fs.existsSync(cacheDir) || isSymlink(cacheDir)) {
 			fs.rmSync(cacheDir, {
 				recursive: true,
 				force: true,
 			})
 		}
 	}
-	constructor(options?: {
-		config?: DeepPartial<CamundaPlatform8Configuration>
-	}) {
+	constructor(options?: { config?: CamundaConfigurationInput }) {
 		const config = CamundaEnvironmentConfigurator.mergeConfigWithEnvironment(
 			options?.config ?? {}
 		)
@@ -112,16 +158,18 @@ export class OAuthProvider implements IHeadersProvider {
 		)
 
 		this.clientId = config.ZEEBE_CLIENT_ID
-		this.clientSecret = config.ZEEBE_CLIENT_SECRET
-		this.mTLSPrivateKey = config.CAMUNDA_CUSTOM_PRIVATE_KEY_PATH
-			? fs.readFileSync(config.CAMUNDA_CUSTOM_PRIVATE_KEY_PATH).toString()
+		this.#clientSecret = toSecret(config.ZEEBE_CLIENT_SECRET)
+		this.#mTLSPrivateKey = config.CAMUNDA_CUSTOM_PRIVATE_KEY_PATH
+			? toSecret(
+					fs.readFileSync(config.CAMUNDA_CUSTOM_PRIVATE_KEY_PATH).toString()
+				)
 			: undefined
 		this.mTLSCertChain = config.CAMUNDA_CUSTOM_CERT_CHAIN_PATH
 			? fs.readFileSync(config.CAMUNDA_CUSTOM_CERT_CHAIN_PATH).toString()
 			: undefined
 
 		this.consoleClientId = config.CAMUNDA_CONSOLE_CLIENT_ID
-		this.consoleClientSecret = config.CAMUNDA_CONSOLE_CLIENT_SECRET
+		this.#consoleClientSecret = toSecret(config.CAMUNDA_CONSOLE_CLIENT_SECRET)
 
 		this.refreshWindow = config.CAMUNDA_OAUTH_TOKEN_REFRESH_THRESHOLD_MS
 
@@ -138,7 +186,7 @@ export class OAuthProvider implements IHeadersProvider {
 				`You need to supply a value for at at least one of ZEEBE_CLIENT_ID or CAMUNDA_CONSOLE_CLIENT_ID`
 			)
 		}
-		if (!this.clientSecret && !this.consoleClientSecret) {
+		if (!this.#clientSecret && !this.#consoleClientSecret) {
 			throw new Error(
 				`You need to supply a value for at least one of ZEEBE_CLIENT_SECRET or CAMUNDA_CONSOLE_CLIENT_SECRET`
 			)
@@ -146,8 +194,8 @@ export class OAuthProvider implements IHeadersProvider {
 
 		if (
 			!(
-				(!!this.clientId && !!this.clientSecret) ||
-				(!!this.consoleClientId && !!this.consoleClientSecret)
+				(!!this.clientId && !!this.#clientSecret) ||
+				(!!this.consoleClientId && !!this.#consoleClientSecret)
 			)
 		) {
 			throw new Error('You need to supply both a client ID and a client secret')
@@ -193,39 +241,29 @@ export class OAuthProvider implements IHeadersProvider {
 		this.camundaModelerOAuthAudience = config.CAMUNDA_MODELER_OAUTH_AUDIENCE
 
 		if (this.useFileCache) {
+			let check: CacheDirCheck
 			try {
-				if (!fs.existsSync(this.cacheDir)) {
-					// Mode 0o700: only the current user may read, write, or list the
-					// cached token files. See #737. (POSIX-only; Node ignores mode on
-					// Windows, where per-user profile ACLs already restrict access.)
-					fs.mkdirSync(this.cacheDir, {
-						recursive: true,
-						mode: 0o700,
-					})
-				} else if (process.platform !== 'win32') {
-					// Tighten an existing cache directory that was created by an older
-					// SDK version (or by another process) with a wider mode. Only
-					// strip group/other bits — never widen the user's existing mode.
-					try {
-						const current = fs.statSync(this.cacheDir).mode
-						if (current & 0o077) {
-							fs.chmodSync(this.cacheDir, current & ~0o077)
-						}
-					} catch (_) {
-						/* best-effort */
-					}
+				check = prepareCacheDir(this.cacheDir)
+				if (check.safe) {
+					// Probe that the directory is writable, the same way tokens are written.
+					const probe = `${randomUUID()}.tmp`
+					writeSecureFile(check.dir, probe, 'test')
+					fs.unlinkSync(path.join(check.dir, probe))
 				}
-				// Try to write a temporary file to the directory
-				const tempfilename = path.join(this.cacheDir, `${randomUUID()}.tmp`)
-				if (fs.existsSync(tempfilename)) {
-					fs.unlinkSync(tempfilename) // Remove the temporary file
-				}
-				fs.writeFileSync(tempfilename, 'test')
-				fs.unlinkSync(tempfilename) // Remove the temporary file
 			} catch (e) {
 				throw new Error(
 					`FATAL: Cannot write to OAuth cache dir ${this.cacheDir}\n` +
 						'If you are running on AWS Lambda, set the HOME environment variable of your lambda function to /tmp\n'
+				)
+			}
+			if (check.safe) {
+				this.cacheDir = check.dir
+			} else {
+				// Another local user could read or plant tokens there (#925).
+				this.useFileCache = false
+				this.log.warn(
+					`OAuth token disk cache disabled: cache dir ${this.cacheDir} is not safe because ${check.reason}. ` +
+						'Tokens are cached in memory only. Use a directory only the current user can access (mode 0700), or set CAMUNDA_TOKEN_DISK_CACHE_DISABLE=true.'
 				)
 			}
 		}
@@ -265,10 +303,10 @@ export class OAuthProvider implements IHeadersProvider {
 
 		const clientSecretToUse = requestingFromSaaSConsole
 			? RequireConfiguration(
-					this.consoleClientSecret,
+					this.#consoleClientSecret,
 					'CAMUNDA_CONSOLE_CLIENT_SECRET'
 				)
-			: RequireConfiguration(this.clientSecret, 'ZEEBE_CLIENT_SECRET')
+			: RequireConfiguration(this.#clientSecret, 'ZEEBE_CLIENT_SECRET')
 
 		const key = this.getCacheKey(clientIdToUse, audienceType)
 
@@ -415,7 +453,7 @@ export class OAuthProvider implements IHeadersProvider {
 						const err = e as NodeJS.ErrnoException
 						if (err.code !== 'ENOENT') {
 							this.log.warn(`Failed to delete token cache file ${filePath}`)
-							this.log.warn(err.message, err)
+							this.log.warn(errorForLogging(err))
 						}
 					}
 				})
@@ -423,7 +461,7 @@ export class OAuthProvider implements IHeadersProvider {
 			const err = e as NodeJS.ErrnoException
 			if (err.code !== 'ENOENT') {
 				this.log.warn(`Failed to list OAuth token cache dir ${this.cacheDir}`)
-				this.log.warn(err.message, err)
+				this.log.warn(errorForLogging(err))
 			}
 		}
 	}
@@ -454,14 +492,14 @@ export class OAuthProvider implements IHeadersProvider {
 	}: {
 		audienceType: TokenGrantAudienceType
 		clientIdToUse: string
-		clientSecretToUse: string
+		clientSecretToUse: Secret
 	}) {
 		const body = `${this.addAudienceIfNeeded(
 			audienceType
 		)}client_id=${encodeURIComponent(
 			clientIdToUse
 		)}&client_secret=${encodeURIComponent(
-			clientSecretToUse
+			clientSecretToUse.reveal()
 		)}&grant_type=client_credentials`
 		/* Add a scope to the token request, if one is set */
 		const bodyWithScope = this.scope ? `${body}&scope=${this.scope}` : body
@@ -474,7 +512,7 @@ export class OAuthProvider implements IHeadersProvider {
 				accept: '*/*',
 			},
 			https: {
-				key: this.mTLSPrivateKey,
+				key: revealSecret(this.#mTLSPrivateKey),
 				cert: this.mTLSCertChain,
 			},
 		}
@@ -482,65 +520,161 @@ export class OAuthProvider implements IHeadersProvider {
 		trace(`Making token request to the token endpoint: `)
 		trace(`  ${this.authServerUrl}`)
 		trace({
-			...options,
+			url: this.authServerUrl,
 			body: this.redactClientSecret(bodyWithScope),
+			hasClientCertificate: !!this.mTLSCertChain,
+			hasPrivateKey: !!this.#mTLSPrivateKey,
 		})
-		return this.rest.then((rest) =>
-			rest
-				.post(this.authServerUrl, options)
-				.then((res) => {
-					// If status 401 from SaaS, throw to trigger memoization upstream
-					if (this.isCamundaSaaS && res.statusCode === 401) {
-						const err = new Error(
-							`401 Unauthorized requesting token for Client Id ${clientIdToUse}`
-						)
-						throw err
-					}
-					return JSON.parse(res.body)
-				})
-				.catch((e) => {
-					e.message = `Error requesting token for Client Id ${clientIdToUse}: ${e.message}`
-					this.log.error(e)
-					throw e
-				})
-				.then((t) => {
-					trace(
-						`Got token for Client Id ${clientIdToUse}: ${JSON.stringify(
-							{ ...t, access_token: '[REDACTED]' },
-							null,
-							2
-						)}`
+		// Boundary: `options` holds the plain secret, and HTTP client errors keep a
+		// reference to it. Every failure leaves this method as a TokenRequestError
+		// built from allowlisted fields, with no reference to the original.
+		// See https://github.com/camunda/camunda-8-js-sdk/issues/917
+		return this.rest
+			.then((rest) => rest.post(this.authServerUrl, options))
+			.then((res) => {
+				// If status 401 from SaaS, throw to trigger memoization upstream
+				if (this.isCamundaSaaS && res.statusCode === 401) {
+					throw new TokenRequestError('401 Unauthorized', { statusCode: 401 })
+				}
+				return JSON.parse(res.body)
+			})
+			.then((t) => {
+				trace(`Got token from OAuth endpoint`)
+				const isTokenError = (t: unknown): t is TokenError =>
+					!!(t as TokenError).error
+				if (isTokenError(t)) {
+					throw TokenRequestError.fromOAuthError('Failed to get token', t, [
+						clientSecretToUse.reveal(),
+					])
+				}
+				if (t.access_token === undefined) {
+					this.log.error(
+						`Failed to get token: no access_token in response for audience ${audienceType}`
 					)
-					const isTokenError = (t: unknown): t is TokenError =>
-						!!(t as TokenError).error
-					if (isTokenError(t)) {
-						throw new Error(
-							`Failed to get token: ${t.error} - ${t.error_description}`
-						)
-					}
-					if (t.access_token === undefined) {
-						this.log.error(
-							`Failed to get token: no access_token in response for audience ${audienceType}`
-						)
-						this.log.error(JSON.stringify(t))
-						throw new Error('Failed to get token: no access_token in response')
-					}
-					const token = { ...(t as Token), audience: audienceType }
-					if (this.useFileCache) {
-						this.sendToFileCache({
-							audience: audienceType,
-							token,
-							clientId: clientIdToUse,
-						})
-					}
-					this.sendToMemoryCache({
+					throw new TokenRequestError(
+						'Failed to get token: no access_token in response'
+					)
+				}
+				// Validate the JWT here with a fixed diagnostic: a jwt-decode parser
+				// error can quote fragments of the payload, which may echo credentials.
+				let payload: unknown
+				try {
+					payload = jwtDecode(t.access_token)
+				} catch {
+					throw new TokenRequestError(
+						'Failed to get token: access_token is not a valid JWT'
+					)
+				}
+				const exp =
+					payload && typeof payload === 'object'
+						? (payload as { exp?: unknown }).exp
+						: null
+				if (
+					payload === null ||
+					typeof payload !== 'object' ||
+					(exp !== undefined &&
+						(typeof exp !== 'number' || !Number.isFinite(exp)))
+				) {
+					throw new TokenRequestError(
+						'Failed to get token: access_token has an invalid exp claim'
+					)
+				}
+				// Declared metadata fields must be scalars of the expected type and
+				// must not echo the client secret in any form (raw, URL- or
+				// form-encoded); they are logged and cached.
+				const secretValue = clientSecretToUse.reveal()
+				// The access_token is cached, written to disk and sent on every
+				// request; jwtDecode does not check the signature segment, so an
+				// echoed secret there would otherwise pass.
+				// The JWT payload is base64url-encoded, so a raw search of
+				// access_token cannot see a (digits-only) secret echoed as exp; the
+				// decoded exp is logged and cached, so check it too.
+				if (
+					containsSecret(t.access_token, [secretValue]) ||
+					(exp !== undefined && containsSecret(String(exp), [secretValue]))
+				) {
+					throw new TokenRequestError(
+						'Failed to get token: invalid access_token in token response'
+					)
+				}
+				const badField = (
+					[
+						['scope', 'string'],
+						['token_type', 'string'],
+					] as const
+				).find(([k, type]) => {
+					const v = (t as Record<string, unknown>)[k]
+					if (v === undefined) return false
+					if (typeof v !== type) return true
+					return containsSecret(v as string, [secretValue])
+				})
+				if (badField) {
+					throw new TokenRequestError(
+						`Failed to get token: invalid ${badField[0]} in token response`
+					)
+				}
+				// expires_in may be a number or a string of digits (e.g. Entra ID v1
+				// returns "3599"); normalise to a number, reject anything else.
+				const rawExpiresIn: unknown = (t as Record<string, unknown>).expires_in
+				let expiresIn: number | undefined
+				if (
+					(typeof rawExpiresIn === 'number' ||
+						typeof rawExpiresIn === 'string') &&
+					containsSecret(String(rawExpiresIn), [secretValue])
+				) {
+					// e.g. a digits-only secret echoed as expires_in.
+					throw new TokenRequestError(
+						'Failed to get token: invalid expires_in in token response'
+					)
+				} else if (rawExpiresIn === undefined) {
+					expiresIn = undefined
+				} else if (
+					typeof rawExpiresIn === 'number' &&
+					Number.isFinite(rawExpiresIn)
+				) {
+					expiresIn = rawExpiresIn
+				} else if (
+					typeof rawExpiresIn === 'string' &&
+					/^\d+$/.test(rawExpiresIn)
+				) {
+					expiresIn = Number(rawExpiresIn)
+				} else {
+					throw new TokenRequestError(
+						'Failed to get token: invalid expires_in in token response'
+					)
+				}
+				// Copy only the declared Token fields: arbitrary response properties
+				// (e.g. an echoed request body) must not reach the caches.
+				const token = {
+					access_token: t.access_token,
+					scope: t.scope,
+					expires_in: expiresIn,
+					token_type: t.token_type,
+					audience: audienceType,
+				} as Token
+				if (this.useFileCache) {
+					this.sendToFileCache({
 						audience: audienceType,
 						token,
 						clientId: clientIdToUse,
 					})
-					return this.addBearer(token.access_token)
+				}
+				this.sendToMemoryCache({
+					audience: audienceType,
+					token,
+					clientId: clientIdToUse,
 				})
-		)
+				return this.addBearer(token.access_token)
+			})
+			.catch((e) => {
+				const clean = TokenRequestError.from(
+					e,
+					`Error requesting token for Client Id ${clientIdToUse}`,
+					[clientSecretToUse.reveal()]
+				)
+				this.log.error(`Error requesting OAuth token: ${clean.message}`)
+				throw clean
+			})
 	}
 
 	private sendToMemoryCache({
@@ -558,11 +692,17 @@ export class OAuthProvider implements IHeadersProvider {
 			// Keeping this in the code base to help with debugging
 			// trace(`Caching token in memory: ${JSON.stringify(decoded, null, 2)}`)
 			trace(`Caching token for ${audience} in memory. Expiry: ${decoded.exp}`)
-			this.tokenCache[key] = { ...token, expiry: decoded.exp ?? 0 }
+			// A missing or non-numeric `exp` is treated as already expired, so it
+			// can never make isExpired() compare against NaN.
+			const exp: unknown = decoded.exp
+			this.tokenCache[key] = {
+				...token,
+				expiry: typeof exp === 'number' && Number.isFinite(exp) ? exp : 0,
+			}
 		} catch (e) {
 			const err = e as Error
 			this.log.error(`Failed to cache token in memory for audience ${audience}`)
-			this.log.error(err.message, err)
+			this.log.error(errorForLogging(err))
 			throw e
 		}
 	}
@@ -573,27 +713,48 @@ export class OAuthProvider implements IHeadersProvider {
 	) {
 		let token: Token
 		const tokenFileName = this.getCachedTokenFileName(clientId, audience)
-		const tokenCachedInFile = fs.existsSync(tokenFileName)
-		if (!tokenCachedInFile) {
+		if (!fs.existsSync(tokenFileName) && !isSymlink(tokenFileName)) {
 			trace(`No file cached token for ${audience} found`)
 			return null
 		}
+		// Fingerprint of the contents we read, so the read path can skip a
+		// file it already rejected until its contents change.
+		let readFingerprint: string | undefined
 		try {
 			trace(`Reading file cached token for ${audience}`)
-			// If the file was created by an older SDK with a wider mode (e.g.
-			// 0o644), tighten it now. Only strip group/other bits — never widen
-			// the user's existing mode. POSIX-only. See #737.
-			if (process.platform !== 'win32') {
-				try {
-					const current = fs.statSync(tokenFileName).mode
-					if (current & 0o077) {
-						fs.chmodSync(tokenFileName, current & ~0o077)
-					}
-				} catch (_) {
-					/* best-effort */
-				}
+			// Refuses symlinks and files owned by another user, and ignores an
+			// own file left with group/other access, e.g. by an older SDK
+			// (#737, #925).
+			const read = readSecureFile(tokenFileName)
+			if (!read.ok) {
+				this.log.warn(
+					`Ignoring OAuth token cache file ${tokenFileName} because ${read.reason}.`
+				)
+				return null
 			}
-			token = JSON.parse(fs.readFileSync(tokenFileName, 'utf8'))
+			readFingerprint = createHash('sha256').update(read.data).digest('hex')
+			if (
+				this.rejectedCacheFiles.has(tokenFileName) &&
+				this.rejectedCacheFiles.get(tokenFileName) === readFingerprint
+			) {
+				// Already rejected; still waiting for a write to replace it.
+				return null
+			}
+			const normalised = OAuthProvider.normaliseCachedToken(
+				JSON.parse(read.data)
+			)
+			if (!normalised) {
+				// Written by an incompatible (older or newer) SDK version, or
+				// corrupt. Reject it (the file is kept) and skip it until a fresh
+				// token write replaces it.
+				this.discardCacheFile(
+					tokenFileName,
+					`Unrecognised token cache file format for audience ${audience}`,
+					readFingerprint
+				)
+				return null
+			}
+			token = normalised
 			trace(`Retrieved token from file cache`)
 			if (this.isExpired(token)) {
 				trace(`File cached token is expired`)
@@ -606,10 +767,11 @@ export class OAuthProvider implements IHeadersProvider {
 			trace(
 				`Failed to read token from file cache for audience ${audience}: ${err.message}`
 			)
-			this.log.warn(
-				`Failed to read token from file cache for audience ${audience}. Ignoring cache entry.`
+			this.discardCacheFile(
+				tokenFileName,
+				`Failed to read token from file cache for audience ${audience}`,
+				readFingerprint
 			)
-			this.log.warn(err.message, err)
 			return null
 		}
 	}
@@ -623,6 +785,9 @@ export class OAuthProvider implements IHeadersProvider {
 		token: Token
 		clientId: string
 	}) {
+		if (!this.useFileCache) {
+			return
+		}
 		const file = this.getCachedTokenFileName(clientId, audience)
 		let decoded: { exp?: number }
 		try {
@@ -632,41 +797,28 @@ export class OAuthProvider implements IHeadersProvider {
 			this.log.warn(
 				`Failed to decode OAuth token before writing to file cache for audience ${audience}`
 			)
-			this.log.warn(err.message, err)
+			this.log.warn(errorForLogging(err))
 			return
 		}
 
-		fs.writeFile(
-			file,
-			JSON.stringify({
-				...token,
-				expiry: decoded.exp ?? 0,
-			}),
-			// Mode 0o600: bearer tokens are confidentiality-class secrets and
-			// must not be readable by other local users. See #737.
-			{ mode: 0o600 },
-			(e) => {
-				if (!e) {
-					trace(`Wrote OAuth token to file ${file}`)
-					// If the file already existed with a wider mode (older SDK or
-					// external process), {mode} on writeFile only affects creation.
-					// Strip group/other bits without widening user bits. POSIX-only.
-					if (process.platform !== 'win32') {
-						try {
-							const current = fs.statSync(file).mode
-							if (current & 0o077) {
-								fs.chmodSync(file, current & ~0o077)
-							}
-						} catch (_) {
-							/* best-effort */
-						}
-					}
-					return
-				}
-				this.log.error(`Error writing OAuth token to file ${file}`)
-				this.log.error(e.message, e)
-			}
-		)
+		try {
+			// Exclusive 0600 temp file renamed into place: never writes through a
+			// symlink or into a file another user prepared (#737, #925).
+			writeSecureFile(
+				this.cacheDir,
+				path.basename(file),
+				JSON.stringify({
+					...token,
+					expiry: decoded.exp ?? 0,
+				})
+			)
+			this.rejectedCacheFiles.delete(file)
+			trace(`Wrote OAuth token to file ${file}`)
+		} catch (e) {
+			// writeSecureFile already removed its temp file. Switch the disk
+			// cache off rather than failing (and logging) on every token.
+			this.disableFileCache(`Error writing OAuth token to file ${file}`, e)
+		}
 	}
 
 	private isExpired(token: Token) {
@@ -704,8 +856,87 @@ export class OAuthProvider implements IHeadersProvider {
 	}) {
 		const filename = this.getCachedTokenFileName(clientId, audienceType)
 		if (this.useFileCache && fs.existsSync(filename)) {
-			fs.unlinkSync(filename)
+			try {
+				fs.unlinkSync(filename)
+			} catch (e) {
+				this.disableFileCache(`Cannot remove expired token file ${filename}`, e)
+			}
 		}
+	}
+
+	/**
+	 * Accepts token cache files from this and earlier SDK versions. Returns
+	 * null for anything unusable, so the caller discards it.
+	 * Earlier versions may have written no `expiry`, or a string one; in that
+	 * case it is ignored and derived from the JWT.
+	 */
+	private static normaliseCachedToken(parsed: unknown): Token | null {
+		if (!parsed || typeof parsed !== 'object') return null
+		const t = parsed as Omit<Partial<Token>, 'expiry'> & { expiry?: unknown }
+		if (typeof t.access_token !== 'string' || t.access_token.length === 0) {
+			return null
+		}
+		// A JWT's own `exp` is authoritative: it must be a finite number, or the
+		// entry is discarded. The file's `expiry` is only used for opaque
+		// (non-JWT) tokens, and only when it is a finite number. A string or
+		// missing expiry is never trusted, so it can't keep a token alive.
+		// A payload that decodes to a non-object (false, 0, "", null) is not a
+		// valid JWT: reject it rather than falling back to the file's expiry.
+		let decoded: unknown
+		let isJwt = true
+		try {
+			decoded = jwtDecode(t.access_token)
+		} catch {
+			isJwt = false
+		}
+		if (isJwt && (decoded === null || typeof decoded !== 'object')) {
+			return null
+		}
+		const expiry: unknown = isJwt
+			? (decoded as { exp?: unknown }).exp
+			: t.expiry
+		if (typeof expiry !== 'number' || !Number.isFinite(expiry)) return null
+		return { ...(t as Token), expiry }
+	}
+
+	/**
+	 * Rejects an unusable cache file. It is not deleted: between any check and
+	 * an unlink, another process could rename a fresh token into place, and the
+	 * unlink would remove it. Instead a fingerprint of its contents is
+	 * remembered, so this instance skips that file (without re-warning) until
+	 * its contents change.
+	 */
+	private discardCacheFile(file: string, reason: string, fingerprint?: string) {
+		if (
+			this.rejectedCacheFiles.has(file) &&
+			this.rejectedCacheFiles.get(file) === fingerprint
+		) {
+			return
+		}
+		this.log.warn(
+			`${reason}. Ignoring cache file ${file} until it is replaced.`
+		)
+		this.rejectedCacheFiles.set(file, fingerprint)
+	}
+
+	/**
+	 * Falls back to the in-memory cache for the rest of this instance's life.
+	 * Logs once.
+	 */
+	private disableFileCache(reason: string, e?: unknown) {
+		if (!this.useFileCache) return
+		this.useFileCache = false
+		this.log.warn(
+			`${reason}. Disabling the OAuth token disk cache for this client; tokens are cached in memory only.`
+		)
+		if (e) this.log.warn(errorForLogging(e as Error))
+	}
+
+	/**
+	 * Makes a value safe for use in a cache file name. See `fileNamePart`.
+	 */
+	public static safeFileNameComponent(value: string): string {
+		return fileNamePart(value)
 	}
 
 	private getCacheKey = (clientId: string, audience: TokenGrantAudienceType) =>
@@ -713,7 +944,11 @@ export class OAuthProvider implements IHeadersProvider {
 	private getCachedTokenFileName = (
 		clientId: string,
 		audience: TokenGrantAudienceType
-	) => path.join(this.cacheDir, `oauth-token-${clientId}-${audience}.json`)
+	) =>
+		path.join(
+			this.cacheDir,
+			`oauth-token-${fileNamePart(clientId)}-${audience}.json`
+		)
 
 	private getAudience(audience: TokenGrantAudienceType) {
 		return this.audienceMap[audience]
@@ -789,13 +1024,13 @@ export class OAuthProvider implements IHeadersProvider {
 		audienceType,
 	}: {
 		clientId: string
-		clientSecret: string
+		clientSecret: Secret
 		audienceType: TokenGrantAudienceType
 	}) {
 		const hash = this.hashSecret(clientSecret)
 		return path.join(
 			this.cacheDir,
-			`oauth-401-tarpit-${clientId}-${audienceType}-${hash}.json`
+			`oauth-401-tarpit-${fileNamePart(clientId)}-${audienceType}-${hash}.json`
 		)
 	}
 
@@ -803,14 +1038,14 @@ export class OAuthProvider implements IHeadersProvider {
 		return this.tarpit401.has(file) && fs.existsSync(file)
 	}
 
-	private hashSecret(secret: string) {
+	private hashSecret(secret: Secret) {
 		// Deterministic, computationally expensive derivation using PBKDF2.
 		// We use a constant salt for filename determinism while increasing cost via iterations.
 		// Output truncated to 16 hex chars (same length as previous SHA-256 truncation) to keep filename compact.
 		// NOTE: This is not for security storage of the secret (never store raw secret); just obfuscation + cost hardening.
 		const SALT = 'camunda-oauth-tarpit-filename-salt-v1'
 		try {
-			const derived = pbkdf2Sync(secret, SALT, 100_000, 32, 'sha256')
+			const derived = pbkdf2Sync(secret.reveal(), SALT, 100_000, 32, 'sha256')
 			return derived.toString('hex').slice(0, 16)
 		} catch (err) {
 			// Fail if PBKDF2 is unavailable; do not fall back to insecure hash.
@@ -828,7 +1063,7 @@ export class OAuthProvider implements IHeadersProvider {
 		reason,
 	}: {
 		clientId: string
-		clientSecret: string
+		clientSecret: Secret
 		audienceType: TokenGrantAudienceType
 		reason: string
 	}) {
@@ -850,7 +1085,11 @@ export class OAuthProvider implements IHeadersProvider {
 			message: 'Persistent 401 tarpit – clear manually to retry',
 		}
 		try {
-			fs.writeFileSync(file, JSON.stringify(payload, null, 2))
+			writeSecureFile(
+				this.cacheDir,
+				path.basename(file),
+				JSON.stringify(payload, null, 2)
+			)
 			this.tarpit401.add(file)
 			trace(`Created persistent 401 tarpit file ${file}`)
 		} catch (e) {
@@ -867,19 +1106,27 @@ export class OAuthProvider implements IHeadersProvider {
 	}: {
 		cacheDir?: string
 		clientId: string
-		clientSecret: string
+		clientSecret: string | Secret
 		audienceType: TokenGrantAudienceType
 	}) {
 		try {
 			// Reuse instance hashing logic deterministically (without needing an instance): replicate PBKDF2 parameters.
 			const SALT = 'camunda-oauth-tarpit-filename-salt-v1'
-			const hash = pbkdf2Sync(clientSecret, SALT, 100_000, 32, 'sha256')
+			const hash = pbkdf2Sync(
+				revealSecret(clientSecret) ?? '',
+				SALT,
+				100_000,
+				32,
+				'sha256'
+			)
 				.toString('hex')
 				.slice(0, 16)
 
 			const file = path.join(
 				cacheDir,
-				`oauth-401-tarpit-${clientId}-${audienceType}-${hash}.json`
+				`oauth-401-tarpit-${fileNamePart(
+					clientId
+				)}-${audienceType}-${hash}.json`
 			)
 			if (fs.existsSync(file)) {
 				fs.unlinkSync(file)

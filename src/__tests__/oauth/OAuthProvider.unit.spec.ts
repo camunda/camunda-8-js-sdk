@@ -25,6 +25,14 @@ beforeAll(() => {
 	EnvironmentSetup.wipeEnv()
 })
 
+// Private (0700) base for token cache dirs. The cache refuses a directory
+// under a group-writable ancestor, so never put it under the checkout.
+let cacheBase: string
+
+afterEach(() => {
+	fs.rmSync(cacheBase, { recursive: true, force: true })
+})
+
 beforeEach(() => {
 	// We reset the modules to ensure a clean state for each test
 	// This is important because the tests modify the environment variables
@@ -32,6 +40,10 @@ beforeEach(() => {
 	// See: https://github.com/camunda/camunda-8-js-sdk/issues/451
 	vi.resetModules()
 	EnvironmentSetup.wipeEnv()
+	cacheBase = fs.mkdtempSync(path.join(os.tmpdir(), 'c8-oauth-unit-'))
+	fs.chmodSync(cacheBase, 0o700)
+	// Default cache for tests that don't choose one: keep them off $HOME.
+	process.env.CAMUNDA_TOKEN_CACHE_DIR = path.join(cacheBase, 'default')
 })
 
 afterAll(() => {
@@ -112,7 +124,7 @@ test('Throws in the constructor if there are insufficient credentials', async ()
 })
 
 test('Gets the token cache dir from the environment', async () => {
-	const tokenCacheDir = path.join(__dirname, '.token-cache')
+	const tokenCacheDir = path.join(cacheBase, '.token-cache')
 	process.env.CAMUNDA_TOKEN_CACHE_DIR = tokenCacheDir
 	const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -138,7 +150,7 @@ test('Gets the token cache dir from the environment', async () => {
 })
 
 test('Creates the token cache dir if it does not exist', async () => {
-	const tokenCacheDir = path.join(__dirname, '.token-cache')
+	const tokenCacheDir = path.join(cacheBase, '.token-cache')
 	process.env.CAMUNDA_TOKEN_CACHE_DIR = tokenCacheDir
 	const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -164,7 +176,7 @@ test('Creates the token cache dir if it does not exist', async () => {
 })
 
 test('Throws in the constructor if the token cache is not writable', async () => {
-	const tokenCacheDir = path.join(__dirname, '.token-cache')
+	const tokenCacheDir = path.join(cacheBase, '.token-cache')
 	process.env.CAMUNDA_TOKEN_CACHE_DIR = tokenCacheDir
 	const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -457,7 +469,7 @@ test('Creates the token cache dir if it does not exist', async () => {
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		OAuthProvider: any
 	}
-	const tokenCache = path.join(__dirname, '.token-cache')
+	const tokenCache = path.join(cacheBase, '.token-cache')
 	if (fs.existsSync(tokenCache)) {
 		/** force directory removal */
 		fs.rmSync(tokenCache, { recursive: true, force: true })
@@ -483,7 +495,7 @@ test('Creates the token cache dir if it does not exist', async () => {
 })
 
 test('Gets the token cache dir from the environment', async () => {
-	const tokenCache = path.join(__dirname, '.token-cache')
+	const tokenCache = path.join(cacheBase, '.token-cache')
 	if (fs.existsSync(tokenCache)) {
 		fs.rmSync(tokenCache, { recursive: true, force: true })
 	}
@@ -511,8 +523,8 @@ test('Gets the token cache dir from the environment', async () => {
 })
 
 test('Uses an explicit token cache over the environment', async () => {
-	const tokenCache1 = path.join(__dirname, '.token-cache1')
-	const tokenCache2 = path.join(__dirname, '.token-cache2')
+	const tokenCache1 = path.join(cacheBase, '.token-cache1')
+	const tokenCache2 = path.join(cacheBase, '.token-cache2')
 	;[tokenCache1, tokenCache2].forEach((tokenCache) => {
 		if (fs.existsSync(tokenCache)) {
 			fs.rmdirSync(tokenCache)
@@ -853,4 +865,84 @@ test('Fails immediately when status code is 401 and CAMUNDA_OAUTH_FAIL_ON_ERROR=
 	}
 	const finished2 = new Date()
 	expect(finished2.getTime() - finished.getTime() < 2000).toBe(true)
+})
+
+describe('expires_in in the token response', () => {
+	const makeProvider = async (expires_in: unknown) => {
+		const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
+			// eslint-disable-next-line @typescript-eslint/no-explicit-any
+			OAuthProvider: any
+		}
+		const access_token = jwt.sign({ id: 1 }, 'YOUR_SECRET', { expiresIn: 60 })
+		const post = vi.fn().mockResolvedValue({
+			statusCode: 200,
+			body: JSON.stringify({ access_token, expires_in }),
+		})
+		const o = new OAuthProvider({
+			config: {
+				ZEEBE_CLIENT_ID: 'zeebe-id',
+				ZEEBE_CLIENT_SECRET: 'zeebe-secret',
+				CAMUNDA_OAUTH_URL: 'https://localhost/oauth/token',
+				CAMUNDA_TOKEN_DISK_CACHE_DISABLE: true,
+				CAMUNDA_OAUTH_FAIL_ON_ERROR: true,
+			},
+		})
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		;(o as any).rest = Promise.resolve({ post })
+		const spy = vi.spyOn(o, 'sendToMemoryCache')
+		return { o, spy }
+	}
+
+	test.each([
+		[3599, 3599],
+		['3599', 3599],
+	])('accepts %j and caches it as the number %d', async (input, expected) => {
+		const { o, spy } = await makeProvider(input)
+		await o.getHeaders('ZEEBE')
+		expect(spy).toHaveBeenCalledTimes(1)
+		const cached = (spy.mock.calls[0][0] as { token: { expires_in: unknown } })
+			.token.expires_in
+		expect(cached).toBe(expected)
+		expect(typeof cached).toBe('number')
+	})
+
+	test.each(['abc', '12.5', '-1', '', ' 60', true, {}])(
+		'rejects %j',
+		async (input) => {
+			const { o, spy } = await makeProvider(input)
+			await expect(o.getHeaders('ZEEBE')).rejects.toThrow(
+				'invalid expires_in in token response'
+			)
+			expect(spy).not.toHaveBeenCalled()
+		}
+	)
+})
+
+test('rejects a JWT whose exp claim echoes a digits-only client secret', async () => {
+	const { OAuthProvider } = (await vi.importActual('../../oauth')) as {
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		OAuthProvider: any
+	}
+	const secret = '98765432109'
+	const access_token = jwt.sign({ id: 1, exp: Number(secret) }, 'YOUR_SECRET')
+	const post = vi.fn().mockResolvedValue({
+		statusCode: 200,
+		body: JSON.stringify({ access_token, expires_in: 60 }),
+	})
+	const o = new OAuthProvider({
+		config: {
+			ZEEBE_CLIENT_ID: 'zeebe-id',
+			ZEEBE_CLIENT_SECRET: secret,
+			CAMUNDA_OAUTH_URL: 'https://localhost/oauth/token',
+			CAMUNDA_TOKEN_DISK_CACHE_DISABLE: true,
+			CAMUNDA_OAUTH_FAIL_ON_ERROR: true,
+		},
+	})
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	;(o as any).rest = Promise.resolve({ post })
+	const spy = vi.spyOn(o, 'sendToMemoryCache')
+	await expect(o.getHeaders('ZEEBE')).rejects.toThrow(
+		'invalid access_token in token response'
+	)
+	expect(spy).not.toHaveBeenCalled()
 })

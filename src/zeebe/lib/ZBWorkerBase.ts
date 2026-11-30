@@ -8,6 +8,10 @@ import { Duration, MaybeTimeDuration } from 'typed-duration'
 
 import { LosslessDto } from '../../lib'
 import { ZeebeGrpcClient } from '../zb/ZeebeGrpcClient'
+import {
+	errorForLogging,
+	sanitizeSensitiveString,
+} from '../../lib/CamundaSupportLogger'
 
 import {
 	ConnectionStatusEvent,
@@ -425,7 +429,9 @@ You should call only one job action method in the worker handler. This is a bug 
 			})
 			.catch((e) => {
 				this.logger.logDebug(
-					`Completing job ${jobKey} for ${this.taskType} threw ${e.message}`
+					`Completing job ${jobKey} for ${
+						this.taskType
+					} threw ${sanitizeSensitiveString(String(e?.message))}`
 				)
 				throw e
 			})
@@ -460,7 +466,7 @@ You should call only one job action method in the worker handler. This is a bug 
 				this.logger.logError(
 					`Exception while attempting to raise BPMN Error for job ${job.key} - ${errorMessage}`
 				)
-				this.logger.logError(e)
+				this.logger.logError(errorForLogging(e))
 			})
 			.then(() => {
 				this.drainOne()
@@ -518,7 +524,7 @@ You should call only one job action method in the worker handler. This is a bug 
 				this.pollMutex = true
 				this.logger.logDebug(
 					`Stream [${id}] error after ${(Date.now() - start) / 1000} seconds`,
-					error
+					errorForLogging(error)
 				)
 				const errorCode = (error as Error & { code: number }).code
 				// Backoff on
@@ -562,19 +568,24 @@ You should call only one job action method in the worker handler. This is a bug 
 		}
 
 		if (jobStream.error) {
-			const error = jobStream.error!.message
+			const errorMessage = jobStream.error.message
 			const message = 'Grpc Stream Error: '
 			const backoffErrorCodes: string[] = [
 				`${message}${GrpcError.RESOURCE_EXHAUSTED}`,
 				`${message}${GrpcError.INTERNAL}`,
 				`${message}${GrpcError.UNAUTHENTICATED}`,
 			]
-			doBackoff = backoffErrorCodes.map((e) => error.includes(e)).includes(true)
+			doBackoff = backoffErrorCodes.some((errorCode) =>
+				errorMessage.includes(errorCode)
+			)
 			const backoffDuration = Math.min(
 				this.CAMUNDA_JOB_WORKER_MAX_BACKOFF_MS,
 				1000 * 2 ** this.backPressureRetryCount++
 			)
-			this.logger.logError({ id, error })
+			this.logger.logError({
+				id,
+				error: errorForLogging(jobStream.error),
+			})
 			if (doBackoff) {
 				this.emit('backoff', backoffDuration)
 				this.backoffTimeout = setTimeout(() => {
@@ -645,7 +656,7 @@ You should call only one job action method in the worker handler. This is a bug 
 		}
 
 		if (stream.error) {
-			debug('Stream error', stream.error)
+			debug('Stream error', errorForLogging(stream.error))
 			return { error: stream.error as Error }
 		}
 

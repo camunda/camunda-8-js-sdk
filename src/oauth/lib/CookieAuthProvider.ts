@@ -4,15 +4,16 @@ import { HttpClient, http } from '../../lib/HttpClient'
 import {
 	beforeCallHook,
 	CamundaEnvironmentConfigurator,
-	CamundaPlatform8Configuration,
-	DeepPartial,
+	CamundaConfigurationInput,
 	GetCustomCertificateBuffer,
 	gotBeforeErrorHook,
 	GotRetryConfig,
 } from '../../lib'
+import { Secret, revealSecret, toSecret } from '../../lib/Secret'
 import { IHeadersProvider } from '../index'
 
 import { TokenGrantAudienceType } from './IHeadersProvider'
+import { TokenRequestError } from './TokenRequestError'
 
 const trace = debug('camunda:cookie-auth')
 /**
@@ -28,19 +29,17 @@ export class CookieAuthProvider implements IHeadersProvider {
 	rest: Promise<HttpClient>
 	cookie?: string
 	username: string
-	password: string
+	readonly #password: Secret | undefined
 	authUrl: string
 
-	constructor(options?: {
-		config?: DeepPartial<CamundaPlatform8Configuration>
-	}) {
+	constructor(options?: { config?: CamundaConfigurationInput }) {
 		const config = CamundaEnvironmentConfigurator.mergeConfigWithEnvironment(
 			options?.config ?? {}
 		)
 
 		this.authUrl = config.CAMUNDA_COOKIE_AUTH_URL
 		this.username = config.CAMUNDA_COOKIE_AUTH_USERNAME
-		this.password = config.CAMUNDA_COOKIE_AUTH_PASSWORD
+		this.#password = toSecret(config.CAMUNDA_COOKIE_AUTH_PASSWORD)
 
 		this.rest = GetCustomCertificateBuffer(config).then(
 			(certificateAuthority) =>
@@ -60,15 +59,24 @@ export class CookieAuthProvider implements IHeadersProvider {
 	public async getHeaders(audienceType: TokenGrantAudienceType) {
 		trace(`Token request for ${audienceType}`)
 		if (!this.cookie) {
-			const rest = await this.rest
-			this.cookie = await rest
-				.post(this.authUrl, {
-					searchParams: { username: this.username, password: this.password },
-				})
-				.then(
-					(response) =>
-						(this.cookie = response.headers['set-cookie']?.[0].split(';')[0])
+			// Boundary: the password goes in the form body, never the URL, and
+			// failures leave as a TokenRequestError with no reference to the
+			// request. See https://github.com/camunda/camunda-8-js-sdk/issues/917
+			this.cookie = await this.rest
+				.then((rest) =>
+					rest.post(this.authUrl, {
+						form: {
+							username: this.username,
+							password: revealSecret(this.#password) ?? '',
+						},
+					})
 				)
+				.then((response) => response.headers['set-cookie']?.[0].split(';')[0])
+				.catch((e) => {
+					throw TokenRequestError.from(e, 'Error logging in with cookie auth', [
+						revealSecret(this.#password),
+					])
+				})
 		}
 		return { cookie: this.cookie! }
 	}

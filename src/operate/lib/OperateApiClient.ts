@@ -3,8 +3,7 @@ import { debug } from 'debug'
 import { HttpClient, http } from '../../lib/HttpClient'
 import {
 	CamundaEnvironmentConfigurator,
-	CamundaPlatform8Configuration,
-	DeepPartial,
+	CamundaConfigurationInput,
 	GetCustomCertificateBuffer,
 	GotRetryConfig,
 	RequireConfiguration,
@@ -16,6 +15,7 @@ import {
 	losslessStringify,
 } from '../../lib'
 import { IHeadersProvider } from '../../oauth'
+import { errorForLogging } from '../../lib/CamundaSupportLogger'
 
 import {
 	ChangeStatus,
@@ -79,13 +79,12 @@ export class OperateApiClient {
 	 * @throws {RESTError} An error that may occur during API operations.
 	 */
 	constructor(options?: {
-		config?: DeepPartial<CamundaPlatform8Configuration>
+		config?: CamundaConfigurationInput
 		oAuthProvider?: IHeadersProvider
 	}) {
 		const config = CamundaEnvironmentConfigurator.mergeConfigWithEnvironment(
 			options?.config ?? {}
 		)
-		trace('options.config', options?.config)
 		trace('config', config)
 		this.oAuthProvider =
 			options?.oAuthProvider ??
@@ -373,7 +372,7 @@ export class OperateApiClient {
 				throwHttpErrors: false,
 				parseJson: (text) => losslessParse(text, ChangeStatus),
 			})
-			res.catch((e) => console.log(e))
+			res.catch((e) => console.log(errorForLogging(e)))
 			return res.json()
 		} catch (e) {
 			throw new Error((e as Error).message)
@@ -595,7 +594,7 @@ export class OperateApiClient {
 		try {
 			return JSON.parse(thing)
 		} catch (e) {
-			console.log(e)
+			console.log(errorForLogging(e))
 			console.log(thing)
 			return thing
 		}

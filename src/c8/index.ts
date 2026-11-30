@@ -20,7 +20,11 @@ import { TasklistApiClient } from '../tasklist'
 import { ZeebeGrpcClient } from '../zeebe'
 // Progressive adoption bridge: translate existing SDK config into OCA env-style overrides
 import { translateToOcaEnvOverrides } from '../lib/CamundaClientConfigTranslator'
-import { CamundaSupportLogger } from '../lib/CamundaSupportLogger'
+import { fingerprintSecretConfig } from '../lib/Secret'
+import {
+	CamundaSupportLogger,
+	errorForLogging,
+} from '../lib/CamundaSupportLogger'
 
 import { getLogger, Logger } from './lib/C8Logger'
 import { CamundaRestClient } from './lib/CamundaRestClient'
@@ -161,7 +165,10 @@ export class Camunda8 {
 	 * Creates a deterministic cache key from configuration object
 	 */
 	private createConfigKey(config: Camunda8ClientConfiguration): string {
-		return JSON.stringify(config, Object.keys(config).sort())
+		// Credentials are replaced by a keyed fingerprint: distinct credentials
+		// give distinct keys, and no plain credential is kept in the cache map.
+		const keyed = fingerprintSecretConfig(config)
+		return JSON.stringify(keyed, Object.keys(keyed).sort())
 	}
 
 	/**
@@ -173,7 +180,10 @@ export class Camunda8 {
 				return client
 					.close()
 					.catch((err) =>
-						console.warn('Failed to close ZeebeGrpc client:', err)
+						console.warn(
+							'Failed to close ZeebeGrpc client:',
+							errorForLogging(err)
+						)
 					)
 			}
 			if (client instanceof CamundaRestClient) {

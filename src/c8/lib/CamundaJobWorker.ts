@@ -5,6 +5,10 @@ import TypedEmitter from 'typed-emitter'
 
 import { LosslessDto } from '../../lib'
 import {
+	errorForLogging,
+	sanitizeSensitiveString,
+} from '../../lib/CamundaSupportLogger'
+import {
 	ActivateJobsRequest,
 	IProcessVariables,
 	JobCompletionInterfaceRest,
@@ -147,14 +151,11 @@ export class CamundaJobWorker<
 				this.activePoll.cancel('Worker stopped')
 				this.log.debug(`Active poll cancelled`, this.logMeta())
 			} catch (error) {
-				this.log.error(
-					// eslint-disable-next-line @typescript-eslint/no-explicit-any
-					`Error while cancelling active poll: ${(error as any).message}`,
-					{
-						error,
-						...this.logMeta(),
-					}
-				)
+				const loggedError = errorForLogging(error)
+				this.log.error(`Error while cancelling active poll: ${loggedError}`, {
+					error: loggedError,
+					...this.logMeta(),
+				})
 			} finally {
 				this.activePoll = undefined
 			}
@@ -263,8 +264,12 @@ export class CamundaJobWorker<
 						'The server responded with a back pressure signal RESOURCE_EXHAUSTED. Check the server resource allocation and current load.'
 					)
 				} else {
-					this.log.error('Error during job worker poll')
-					this.log.error(e)
+					// Do not log the error or its message: the message can echo a
+					// response body, such as an OAuth error. Listeners get it via pollError.
+					this.log.error('Error during job worker poll', {
+						code: e.code,
+						statusCode: e.statusCode,
+					})
 				}
 				this.emit('pollError', e)
 				this.activePoll = undefined
@@ -299,26 +304,35 @@ export class CamundaJobWorker<
 			)
 		} catch (e) {
 			/** Unhandled exception in the job handler */
+			const loggedError = errorForLogging(e)
 			if (e instanceof Error) {
 				// If err is an instance of Error, we can safely access its properties
 				this.log.error(
 					`Unhandled exception in job handler for job ${job.jobKey}`,
 					this.logMeta()
 				)
-				this.log.error(`Error: ${e.message}`, {
-					stack: e.stack,
+				this.log.error(loggedError, {
+					error: loggedError,
+					stack: e.stack && sanitizeSensitiveString(e.stack),
 					...this.logMeta(),
 				})
 			} else {
 				// If err is not an Error, log it as is
 				this.log.error(
 					'An unknown error occurred while executing a job handler',
-					{ error: e, ...this.logMeta() }
+					{ error: loggedError, ...this.logMeta() }
 				)
 			}
 			this.log.error(`Failing the job`, this.logMeta())
+			// The incident keeps the handler's own message; only logs are redacted.
+			let errorMessage = loggedError
+			try {
+				errorMessage = String(e)
+			} catch {
+				// Thrown values can have hostile or missing string-coercion methods.
+			}
 			await job.fail({
-				errorMessage: (e as Error).toString(),
+				errorMessage,
 				retries: job.retries - 1,
 			})
 		} finally {

@@ -15,7 +15,11 @@ import d from 'debug'
 import { Duration, MaybeTimeDuration, TimeDuration } from 'typed-duration'
 
 import { CamundaPlatform8Configuration, createUserAgentString } from '../../lib'
-import { CamundaSupportLogger } from '../../lib/CamundaSupportLogger'
+import safeStringify, {
+	CamundaSupportLogger,
+	errorForLogging,
+	sanitizeSensitiveString,
+} from '../../lib/CamundaSupportLogger'
 import { IHeadersProvider } from '../../oauth'
 
 import { GrpcError } from './GrpcError'
@@ -23,6 +27,10 @@ import { Loglevel, ZBCustomLogger } from './interfaces-published-contract'
 
 const debug = d('camunda:grpc')
 const supportLogger = CamundaSupportLogger.getInstance()
+
+function normalizeFalsyError(error: unknown) {
+	return error || new Error(errorForLogging(error))
+}
 
 export interface GrpcClientExtendedOptions {
 	longPoll?: MaybeTimeDuration
@@ -172,7 +180,14 @@ export class GrpcClient extends EventEmitter {
 			protoPath,
 			service,
 			useTLS,
-			customSSL,
+			// Never log key material: record only which mTLS parts are present.
+			customSSL: customSSL
+				? {
+						rootCerts: !!customSSL.rootCerts,
+						privateKey: !!customSSL.privateKey,
+						certChain: !!customSSL.certChain,
+					}
+				: undefined,
 		})
 		this.config = config
 		this.userAgentString = createUserAgentString(config)
@@ -212,7 +227,7 @@ export class GrpcClient extends EventEmitter {
 				)
 			: credentials.createInsecure()
 		debug('useTLS:', useTLS)
-		debug('channelCredentials:', channelCredentials)
+		// Never log channelCredentials: with mTLS it holds private key bytes.
 		// Options documented here: https://github.com/grpc/grpc/blob/master/include/grpc/impl/codegen/grpc_types.h
 		this.client = new proto[service](host, channelCredentials, {
 			/**
@@ -342,12 +357,12 @@ export class GrpcClient extends EventEmitter {
 						stream = this.client[methodName](timeNormalisedRequest, metadata)
 						this.setReady()
 					} catch (error: unknown) {
-						const e = error as Error & { code: number }
-						debug(`${methodName}Stream error: ${e.code}`, e.message)
-						this.emit(MiddlewareSignals.Log.Error, e.message)
+						const message = errorForLogging(error)
+						debug(`${methodName}Stream error`, message)
+						this.emit(MiddlewareSignals.Log.Error, message)
 						this.emit(MiddlewareSignals.Event.Error)
 						this.setNotReady()
-						return { error }
+						return { error: normalizeFalsyError(error) }
 					}
 
 					let _error: GrpcStreamError | undefined
@@ -361,20 +376,27 @@ export class GrpcClient extends EventEmitter {
 					stream.on('error', (error: GrpcStreamError) => {
 						_error = error
 						clearTimeout(clientSideTimeout)
-						debug(`${methodName}Stream error emitted by stream`, error)
+						debug(
+							`${methodName}Stream error emitted by stream`,
+							errorForLogging(error)
+						)
 						supportLogger.log(
-							`${methodName}Stream error emitted by stream - ${error.code} - ${error.message} - ${error.details}`
+							`${methodName}Stream error emitted by stream - ${
+								error.code
+							} - ${errorForLogging(error)} - ${sanitizeSensitiveString(
+								String(error.details)
+							)}`
 						)
 						this.emit(MiddlewareSignals.Event.Error)
 						if (error.message.includes('14 UNAVAILABLE')) {
 							this.emit(
 								MiddlewareSignals.Log.Error,
-								`Grpc Stream Error: ${error.message} - ${host}`
+								`Grpc Stream Error: ${errorForLogging(error)} - ${host}`
 							)
 						} else {
 							this.emit(
 								MiddlewareSignals.Log.Error,
-								`Grpc Stream Error: ${error.message}`
+								`Grpc Stream Error: ${errorForLogging(error)}`
 							)
 						}
 						// Do not handle stream errors the same way
@@ -433,12 +455,15 @@ export class GrpcClient extends EventEmitter {
 
 					stream.on('data', () => (this.gRPCRetryCount = 0))
 					stream.on('metadata', (md) =>
-						this.emit(MiddlewareSignals.Log.Debug, JSON.stringify(md))
+						this.emit(
+							MiddlewareSignals.Log.Debug,
+							safeStringify(md, { indentation: 0 })
+						)
 					)
 					stream.on('status', (s) =>
 						this.emit(
 							MiddlewareSignals.Log.Debug,
-							`gRPC Status event: ${JSON.stringify(s)}`
+							`gRPC Status event: ${safeStringify(s, { indentation: 0 })}`
 						)
 					)
 					stream.on('end', () => clearTimeout(clientSideTimeout))
@@ -471,7 +496,7 @@ export class GrpcClient extends EventEmitter {
 									// This will error on network or business errors
 									if (err) {
 										debug(`${methodName}Sync error: ${err.code}`)
-										debug(err.message)
+										debug(errorForLogging(err))
 										const isNetworkError =
 											err.code === GrpcError.UNAVAILABLE &&
 											!err.message.includes('partition')
@@ -489,7 +514,7 @@ export class GrpcClient extends EventEmitter {
 								}
 							)
 						} catch (e: unknown) {
-							reject(e)
+							reject(normalizeFalsyError(e))
 						}
 					})
 				}
@@ -578,8 +603,13 @@ export class GrpcClient extends EventEmitter {
 				metadata.add(key, value)
 			})
 		}
-		supportLogger.log(`gRPC Client - getAuthToken - metadata:`)
-		supportLogger.log(metadata)
+		// Header values come from the headers provider and can be credentials
+		// under any name, so log only the names.
+		supportLogger.log(
+			`gRPC Client - getAuthToken - metadata keys: ${Object.keys(
+				metadata.getMap()
+			).join(', ')}`
+		)
 		return metadata
 	}
 
@@ -619,7 +649,7 @@ export class GrpcClient extends EventEmitter {
 						}
 						this.gRPCRetryCount++
 						if (error) {
-							this.emit(MiddlewareSignals.Log.Error, error)
+							this.emit(MiddlewareSignals.Log.Error, errorForLogging(error))
 						}
 						const newState = gRPC
 							.getChannel()
