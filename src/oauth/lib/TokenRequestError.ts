@@ -159,34 +159,41 @@ export function secretForms(
 	return [...needles].sort((a, b) => b.length - a.length)
 }
 
+const escapeRegExp = (text: string) =>
+	text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
 /**
  * A pattern matching every form of the secrets. Percent escapes are
  * case-insensitive (`%2F` and `%2f` decode alike) and servers may echo either
- * case, so their hex digits match in any case; every other character of a
- * credential still matches exactly. Longest form first, as in `secretForms`.
+ * case, so in the encoded forms their hex digits match in any case. The raw
+ * secret, and every other character, still match exactly: a literal `%2F` in
+ * a raw secret is credential text, not an escape. In an encoded form every
+ * `%` starts an escape, since a literal `%` is itself encoded as `%25`.
+ * Longest form first, as in `secretForms`.
  */
 function secretPattern(
 	secrets: readonly (string | undefined)[],
 	flags: string
 ): RegExp | undefined {
+	const raw = new Set(secrets.filter((s): s is string => !!s))
 	const forms = secretForms(secrets)
 	if (forms.length === 0) return undefined
 	const source = forms
 		.map((form) =>
-			form
-				.split(/(%[0-9A-Fa-f]{2})/)
-				.map((part, i) =>
-					i % 2 === 1
-						? `%${[...part.slice(1)]
-								.map((d) =>
-									/[a-f]/i.test(d)
-										? `[${d.toUpperCase()}${d.toLowerCase()}]`
-										: d
-								)
-								.join('')}`
-						: part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-				)
-				.join('')
+			raw.has(form)
+				? escapeRegExp(form)
+				: form
+						.split(/(%[0-9A-F]{2})/)
+						.map((part, i) =>
+							i % 2 === 1
+								? `%${[...part.slice(1)]
+										.map((d) =>
+											/[A-F]/.test(d) ? `[${d}${d.toLowerCase()}]` : d
+										)
+										.join('')}`
+								: escapeRegExp(part)
+						)
+						.join('')
 		)
 		.join('|')
 	return new RegExp(source, flags)

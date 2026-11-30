@@ -193,10 +193,10 @@ const CREDENTIAL_ASSIGNMENT =
 	/(?<![a-z0-9])(?:access[_-]?token|api[_-]?key|authorization|client[_-]?assertion|client[_-]?secret|cookie|id[_-]?token|password|passphrase|refresh[_-]?token|secret|token)["']?\s*[:=]\s*/gi
 // A quoted value, whose closing quote is optional: a value cut off before it
 // is redacted through the end of the input instead of leaking. Header values
-// can hold several credentials (`Cookie: a=1; b=2`), so an unquoted header
-// value runs to the end of the line.
+// can hold several credentials (`Cookie: a=1; b=2`, even `a="x"; b=2`), so an
+// unquoted header value runs to the end of the line, quotes included.
 const QUOTED_VALUE = String.raw`"(?:[^"\\]|\\[^])*"?|'(?:[^'\\]|\\[^])*'?`
-const HEADER_VALUE = new RegExp(`${QUOTED_VALUE}|[^\\n"]*`, 'y')
+const HEADER_VALUE = new RegExp(`${QUOTED_VALUE}|[^\\n]*`, 'y')
 const CREDENTIAL_VALUE = new RegExp(`${QUOTED_VALUE}|[^\\s&,;}]+`, 'y')
 
 /**
@@ -254,8 +254,16 @@ function redactAssignments(
 }
 
 export function sanitizeSensitiveString(value: string) {
+	// Userinfo first: an assignment inside it (`https://user:password=x@host`)
+	// would otherwise consume the `@` and leave the user name in place. Starts
+	// only at a scheme boundary and stops at quotes, so it stays linear and
+	// keeps quoted-value boundaries intact.
+	const withoutUserinfo = redactPrivateKeyBlocks(value).replace(
+		/(?<![a-z0-9+.-])([0-9+.-]*)([a-z][a-z0-9+.-]*:\/\/)[^/?#\s"']*@/gi,
+		'$1$2'
+	)
 	const withoutHeaders = redactAssignments(
-		redactPrivateKeyBlocks(value),
+		withoutUserinfo,
 		HEADER_ASSIGNMENT,
 		HEADER_VALUE
 	)
@@ -273,7 +281,7 @@ export function sanitizeSensitiveString(value: string) {
 	// drop its closing quote, and the value would then run to the end.
 	return (
 		redactAssignments(withoutSchemes, CREDENTIAL_ASSIGNMENT, CREDENTIAL_VALUE)
-			// Start only at a scheme boundary to stay linear; strip all userinfo.
+			// Start only at a scheme boundary to stay linear; strip query and fragment.
 			.replace(
 				/(?<![a-z0-9+.-])([0-9+.-]*)([a-z][a-z0-9+.-]*:\/\/)([^/?#\s]*@)?([^\s?#]+)(\?[^\s#]*)?(#[^\s]*)?/gi,
 				(_match, prefix, protocol, _userinfo, path) =>

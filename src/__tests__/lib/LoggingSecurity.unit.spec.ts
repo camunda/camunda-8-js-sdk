@@ -535,6 +535,19 @@ describe('CamundaSupportLogger redaction', () => {
 		).toBe('{"token":[REDACTED],"status":"failed"}')
 	})
 
+	it.each([
+		[
+			'a credential-like assignment in a URL authority',
+			'GET https://CANARY_USER:password=x@api.example.test/v1/jobs failed',
+		],
+		[
+			'a cookie header with an interior quote',
+			'Cookie: session="CANARY_COOKIE"; refresh=CANARY_REFRESH',
+		],
+	])('redacts %s', (_name, input) => {
+		expect(sanitizeSensitiveString(input)).not.toContain('CANARY')
+	})
+
 	it('keeps diagnostics after a quoted credential that holds a URL', () => {
 		expect(
 			sanitizeSensitiveString(
