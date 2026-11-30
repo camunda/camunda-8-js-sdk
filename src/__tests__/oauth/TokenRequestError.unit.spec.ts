@@ -133,3 +133,33 @@ describe('percent-escape case', () => {
 		expect(containsSecret('abc%252fdef', ['abc%2Fdef'])).toBe(false)
 	})
 })
+
+describe('overlapping secrets', () => {
+	test.each([
+		['suffix overlaps prefix', 'abcdefghi'],
+		['reverse order', 'defghiabcdef'],
+		['nested in a longer run', 'xxabcdefghiyy'],
+		['repeated overlap', 'abcdefghi abcdefghi'],
+	])('redacts every character of overlapping secrets (%s)', (_name, text) => {
+		const secrets = ['abcdef', 'defghi']
+		const clean = new TokenRequestError(text, { redact: secrets })
+		for (const fragment of ['abc', 'def', 'ghi']) {
+			expect(clean.message).not.toContain(fragment)
+		}
+		expect(containsSecret(text, secrets)).toBe(true)
+	})
+
+	test('redacts overlapping encoded and raw forms', () => {
+		const secrets = ['a b', 'b+c']
+		const clean = new TokenRequestError('x a+b%2Bc y', { redact: secrets })
+		expect(clean.message).not.toMatch(/a\+b|b%2Bc/)
+	})
+
+	test('redacts overlaps in linear time', () => {
+		const text = 'ab'.repeat(50_000)
+		const start = performance.now()
+		const clean = new TokenRequestError(text, { redact: ['aba', 'bab'] })
+		expect(performance.now() - start).toBeLessThan(1000)
+		expect(clean.message).not.toMatch(/[ab]{2}/)
+	})
+})

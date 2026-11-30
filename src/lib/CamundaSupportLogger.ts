@@ -205,11 +205,11 @@ const HEADER_VALUE = new RegExp(
 const CREDENTIAL_VALUE = new RegExp(`${QUOTED_VALUE}|[^\\s&,;}]+`, 'y')
 
 /**
- * End of the array that starts at `start`: quote- and nesting-aware, so a `]`
- * inside a string or a nested array does not end it, and a truncated array
- * runs to the end of the input. One forward scan.
+ * End of the array or object that starts at `start`: quote- and
+ * nesting-aware, so a `]` or `}` inside a string or a nested value does not
+ * end it, and a truncated value runs to the end of the input. One forward scan.
  */
-function arrayEnd(value: string, start: number) {
+function bracketEnd(value: string, start: number) {
 	let depth = 0
 	let quote: string | undefined
 	for (let i = start; i < value.length; i++) {
@@ -218,8 +218,8 @@ function arrayEnd(value: string, start: number) {
 			if (c === '\\') i++
 			else if (c === quote) quote = undefined
 		} else if (c === '"' || c === "'") quote = c
-		else if (c === '[') depth++
-		else if (c === ']' && --depth === 0) return i + 1
+		else if (c === '[' || c === '{') depth++
+		else if ((c === ']' || c === '}') && --depth === 0) return i + 1
 	}
 	return value.length
 }
@@ -242,15 +242,15 @@ function redactAssignments(
 		match = assignment.exec(value)
 	) {
 		const start = assignment.lastIndex
-		let end: number
-		if (value[start] === '[') {
-			end = arrayEnd(value, start)
-		} else {
-			valuePattern.lastIndex = start
-			const found = valuePattern.exec(value)
-			if (!found) continue
-			end = start + found[0].length
+		valuePattern.lastIndex = start
+		const found = valuePattern.exec(value)
+		let end = found ? start + found[0].length : start
+		// A bracketed value ends at its own closing bracket, but never before
+		// the value pattern's end (a header still runs to the end of its line).
+		if (value[start] === '[' || value[start] === '{') {
+			end = Math.max(end, bracketEnd(value, start))
 		}
+		if (end === start) continue
 		sanitized += value.slice(copiedThrough, start) + REDACTED
 		copiedThrough = end
 		assignment.lastIndex = Math.max(end, start + 1)
