@@ -123,4 +123,13 @@ describe('percent-escape case', () => {
 	test('keeps other credential characters case-sensitive', () => {
 		expect(containsSecret('canary/VALUE+X Y', [secret])).toBe(false)
 	})
+
+	test('matches a literal percent triplet in a raw secret exactly', () => {
+		expect(containsSecret('abc%2fdef', ['abc%2Fdef'])).toBe(false)
+		expect(containsSecret('abc%2Fdef', ['abc%2Fdef'])).toBe(true)
+		// Its encoded form encodes the literal `%` (abc%252Fdef); that is matched,
+		// while abc%252fdef decodes to a different value and is not.
+		expect(containsSecret('abc%252Fdef', ['abc%2Fdef'])).toBe(true)
+		expect(containsSecret('abc%252fdef', ['abc%2Fdef'])).toBe(false)
+	})
 })
