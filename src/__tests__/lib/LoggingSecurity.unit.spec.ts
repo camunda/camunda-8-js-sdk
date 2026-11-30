@@ -514,13 +514,47 @@ describe('CamundaSupportLogger redaction', () => {
 	})
 
 	it.each([
-		['a long namespace identifier', 'a-'],
-		['unterminated private-key markers', '-----BEGIN PRIVATE KEY-----\n'],
-		['unterminated credential arrays', 'password:[ x '],
-		['unterminated quoted credentials', 'password:"x '],
-		['unterminated quoted headers', 'cookie:"x '],
-	])('sanitizes %s in linear time', (_name, unit) => {
-		const input = unit.repeat(ADVERSARIAL_INPUT_LENGTH / unit.length)
+		[
+			'a quoted header array with `]` inside a value',
+			'{"cookie":["session=prefix]CANARY_COOKIE"]}',
+		],
+		[
+			'a nested credential array',
+			'{"access_token":[["first"],"CANARY_TOKEN"]}',
+		],
+		['a truncated credential array', '{"password":["a", "CANARY_PW'],
+	])('redacts %s through its closing bracket', (_name, input) => {
+		const output = sanitizeSensitiveString(input)
+		expect(output).not.toMatch(/CANARY|first/)
+		expect(output).toContain('[REDACTED]')
+	})
+
+	it('ends an array at its own closing bracket', () => {
+		expect(
+			sanitizeSensitiveString('{"token":["a]",["b"]],"status":"failed"}')
+		).toBe('{"token":[REDACTED],"status":"failed"}')
+	})
+
+	it('keeps diagnostics after a quoted credential that holds a URL', () => {
+		expect(
+			sanitizeSensitiveString(
+				'password:"https://example.test/?a=b" status=failed requestId=123'
+			)
+		).toBe('password:[REDACTED] status=failed requestId=123')
+	})
+
+	it.each([
+		['a long namespace identifier', '', 'a-'],
+		['unterminated private-key markers', '', '-----BEGIN PRIVATE KEY-----\n'],
+		['unterminated credential arrays', '', 'password:[ x '],
+		['repeated quoted credentials', '', 'password:"x '],
+		['repeated quoted headers', '', 'cookie:"x '],
+		// The key and opening quote once, then one long unterminated value.
+		['a long unterminated quoted credential', 'password:"', 'x '],
+		['a long unterminated quoted header', 'cookie:"', 'x '],
+		['a long unterminated nested array', 'token:[', '["x", '],
+	])('sanitizes %s in linear time', (_name, prefix, unit) => {
+		const input = prefix + unit.repeat(ADVERSARIAL_INPUT_LENGTH / unit.length)
 		const start = performance.now()
 		sanitizeSensitiveString(input)
 		expect(performance.now() - start).toBeLessThan(SANITIZE_BUDGET_MS)
