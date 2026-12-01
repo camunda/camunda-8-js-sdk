@@ -1,3 +1,10 @@
+## [8.8.27](https://github.com/camunda/camunda-8-js-sdk/compare/v8.8.26...v8.8.27) (2026-12-01)
+
+
+### Bug Fixes
+
+* **security:** redact JSON-escaped client secrets in OAuth token errors (backport [#932](https://github.com/camunda/camunda-8-js-sdk/issues/932) to 8.8) ([#933](https://github.com/camunda/camunda-8-js-sdk/issues/933)) ([5a030a1](https://github.com/camunda/camunda-8-js-sdk/commit/5a030a1d466c564375d451a74252ca4b25883d59)), closes [#931](https://github.com/camunda/camunda-8-js-sdk/issues/931)
+
 ## [8.8.26](https://github.com/camunda/camunda-8-js-sdk/compare/v8.8.25...v8.8.26) (2026-11-30)
 
 
