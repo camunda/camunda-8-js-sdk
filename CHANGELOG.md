@@ -1,3 +1,10 @@
+# [8.9.0-alpha.32](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.31...v8.9.0-alpha.32) (2026-12-01)
+
+
+### Bug Fixes
+
+* **security:** match literal percent triplets exactly in JSON-escaped raw secrets ([#934](https://github.com/camunda/camunda-8-js-sdk/issues/934)) ([957dbbd](https://github.com/camunda/camunda-8-js-sdk/commit/957dbbd1fecf29780e309628afa4c8a0ea2b8924)), closes [#932](https://github.com/camunda/camunda-8-js-sdk/issues/932)
+
 # [8.9.0-alpha.31](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.30...v8.9.0-alpha.31) (2026-12-01)
 
 
