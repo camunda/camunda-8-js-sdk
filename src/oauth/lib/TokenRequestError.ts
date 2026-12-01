@@ -153,16 +153,31 @@ const JSON_ESCAPE_DEPTH = 3
 export function secretForms(
 	secrets: readonly (string | undefined)[] = []
 ): string[] {
-	const needles = new Set<string>()
+	return [...taggedSecretForms(secrets).keys()]
+}
+
+/**
+ * The forms of `secretForms`, longest first, each mapped to whether it is
+ * encoded: derived from the URL- or form-encoded secret, where every `%`
+ * starts an escape. Forms derived from the raw secret (the raw value and its
+ * JSON-escaped variants) are not, since JSON escaping leaves a literal `%`
+ * untouched. A string reached both ways counts as raw, so it matches exactly.
+ */
+function taggedSecretForms(
+	secrets: readonly (string | undefined)[]
+): Map<string, boolean> {
+	const needles = new Map<string, boolean>()
+	const add = (form: string, encoded: boolean) =>
+		needles.set(form, (needles.get(form) ?? true) && encoded)
 	for (const s of secrets) {
 		if (!s) continue
 		const base = [
-			s,
-			encodeURIComponent(s),
-			new URLSearchParams({ x: s }).toString().slice(2),
-		]
-		for (const form of base) {
-			needles.add(form)
+			[s, false],
+			[encodeURIComponent(s), true],
+			[new URLSearchParams({ x: s }).toString().slice(2), true],
+		] as const
+		for (const [form, encoded] of base) {
+			add(form, encoded)
 			// JSON-escaped forms (`\"`, `\\`, control characters), as in an OAuth
 			// error field or a message that embeds JSON, escaped repeatedly up to a
 			// fixed depth. Each level also has the variant with `/` escaped as
@@ -178,12 +193,12 @@ export function secretForms(
 					next.add(escaped)
 					next.add(escaped.replace(/\//g, '\\/'))
 				}
-				for (const v of next) needles.add(v)
+				for (const v of next) add(v, encoded)
 				level = [...next]
 			}
 		}
 	}
-	return [...needles].sort((a, b) => b.length - a.length)
+	return new Map([...needles].sort(([a], [b]) => b.length - a.length))
 }
 
 const escapeRegExp = (text: string) =>
@@ -193,21 +208,20 @@ const escapeRegExp = (text: string) =>
  * A pattern matching every form of the secrets. Percent escapes are
  * case-insensitive (`%2F` and `%2f` decode alike) and servers may echo either
  * case, so in the encoded forms their hex digits match in any case. The raw
- * secret, and every other character, still match exactly: a literal `%2F` in
- * a raw secret is credential text, not an escape. In an encoded form every
- * `%` starts an escape, since a literal `%` is itself encoded as `%25`.
- * Longest form first, as in `secretForms`.
+ * secret and its JSON-escaped forms, and every other character, still match
+ * exactly: a literal `%2F` in a raw secret is credential text, not an escape.
+ * In an encoded form every `%` starts an escape, since a literal `%` is itself
+ * encoded as `%25`. Longest form first, as in `secretForms`.
  */
 function secretPattern(
 	secrets: readonly (string | undefined)[],
 	flags: string
 ): RegExp | undefined {
-	const raw = new Set(secrets.filter((s): s is string => !!s))
-	const forms = secretForms(secrets)
-	if (forms.length === 0) return undefined
-	const source = forms
-		.map((form) =>
-			raw.has(form)
+	const forms = taggedSecretForms(secrets)
+	if (forms.size === 0) return undefined
+	const source = [...forms]
+		.map(([form, encoded]) =>
+			!encoded
 				? escapeRegExp(form)
 				: form
 						.split(/(%[0-9A-F]{2})/)
