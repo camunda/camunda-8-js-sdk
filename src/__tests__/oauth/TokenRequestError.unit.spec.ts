@@ -190,6 +190,22 @@ describe('JSON-escaped secrets', () => {
 		}
 	})
 
+	test('redacts a slash-escaped value that is JSON-escaped again', () => {
+		const esc = (t: string) => JSON.stringify(t).slice(1, -1)
+		const slash = (t: string) => t.replace(/\//g, '\\/')
+		const variants = [
+			esc(slash(esc(secret))),
+			slash(esc(slash(esc(secret)))),
+			esc(esc(slash(esc(secret)))),
+			esc(slash(esc(slash(esc(secret))))),
+		]
+		for (const text of variants) {
+			const clean = new TokenRequestError(`x ${text} y`, { redact: [secret] })
+			expect(clean.message).toBe('x *** y')
+			expect(containsSecret(text, [secret])).toBe(true)
+		}
+	})
+
 	test('redacts a JSON-escaped URL-encoded secret in a response body', () => {
 		const escaped = JSON.stringify(
 			JSON.stringify({ q: `client_secret=${encodeURIComponent(secret)}` })

@@ -167,11 +167,19 @@ export function secretForms(
 			// error field or a message that embeds JSON, escaped repeatedly up to a
 			// fixed depth. Each level also has the variant with `/` escaped as
 			// `\/`, which some JSON encoders emit.
-			let escaped = form
+			// Both variants are carried into the next level, so a value escaped
+			// with `\/` and then re-escaped is still found (at most 2^depth
+			// variants per form).
+			let level = [form]
 			for (let depth = 0; depth < JSON_ESCAPE_DEPTH; depth++) {
-				escaped = JSON.stringify(escaped).slice(1, -1)
-				needles.add(escaped)
-				needles.add(escaped.replace(/\//g, '\\/'))
+				const next = new Set<string>()
+				for (const v of level) {
+					const escaped = JSON.stringify(v).slice(1, -1)
+					next.add(escaped)
+					next.add(escaped.replace(/\//g, '\\/'))
+				}
+				for (const v of next) needles.add(v)
+				level = [...next]
 			}
 		}
 	}
