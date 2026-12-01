@@ -133,6 +133,19 @@ describe('percent-escape case', () => {
 		expect(containsSecret('abc%252Fdef', ['abc%2Fdef'])).toBe(true)
 		expect(containsSecret('abc%252fdef', ['abc%2Fdef'])).toBe(false)
 	})
+
+	test('matches a literal percent triplet exactly in JSON-escaped raw forms', () => {
+		const secret = 'abc%2F"def'
+		const escaped = (v: string) => JSON.stringify(v).slice(1, -1)
+		expect(containsSecret(escaped(secret), [secret])).toBe(true)
+		// A different credential that differs only in the literal triplet's case.
+		expect(containsSecret(escaped('abc%2f"def'), [secret])).toBe(false)
+		expect(containsSecret(escaped(escaped('abc%2f"def')), [secret])).toBe(false)
+		// Encoded forms still match: abc%252F%22def exactly, and a real escape
+		// (%2F for `/`) in any case.
+		expect(containsSecret('abc%252F%22def', [secret])).toBe(true)
+		expect(containsSecret(escaped('a%2fb%22c'), ['a/b"c'])).toBe(true)
+	})
 })
 
 describe('overlapping secrets', () => {
