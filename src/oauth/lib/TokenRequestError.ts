@@ -141,9 +141,13 @@ export class TokenRequestError extends Error {
 	}
 }
 
+/** How many times a secret may have been JSON-escaped and still be redacted. */
+const JSON_ESCAPE_DEPTH = 3
+
 /**
  * Every form in which a credential sent in a request can come back: raw,
- * URL-encoded and form-encoded. Longest first, so a raw value is not
+ * URL-encoded, form-encoded, and each of those JSON-escaped up to
+ * `JSON_ESCAPE_DEPTH` times. Longest first, so a raw value is not
  * half-replaced inside its encoded form.
  */
 export function secretForms(
@@ -152,9 +156,24 @@ export function secretForms(
 	const needles = new Set<string>()
 	for (const s of secrets) {
 		if (!s) continue
-		needles.add(s)
-		needles.add(encodeURIComponent(s))
-		needles.add(new URLSearchParams({ x: s }).toString().slice(2))
+		const base = [
+			s,
+			encodeURIComponent(s),
+			new URLSearchParams({ x: s }).toString().slice(2),
+		]
+		for (const form of base) {
+			needles.add(form)
+			// JSON-escaped forms (`\"`, `\\`, control characters), as in an OAuth
+			// error field or a message that embeds JSON, escaped repeatedly up to a
+			// fixed depth. Each level also has the variant with `/` escaped as
+			// `\/`, which some JSON encoders emit.
+			let escaped = form
+			for (let depth = 0; depth < JSON_ESCAPE_DEPTH; depth++) {
+				escaped = JSON.stringify(escaped).slice(1, -1)
+				needles.add(escaped)
+				needles.add(escaped.replace(/\//g, '\\/'))
+			}
+		}
 	}
 	return [...needles].sort((a, b) => b.length - a.length)
 }
