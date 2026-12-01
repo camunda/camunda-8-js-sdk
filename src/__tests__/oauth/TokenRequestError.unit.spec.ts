@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest'
 
 import {
 	containsSecret,
+	secretForms,
 	TokenRequestError,
 } from '../../oauth/lib/TokenRequestError'
 
@@ -161,5 +162,142 @@ describe('overlapping secrets', () => {
 		const clean = new TokenRequestError(text, { redact: ['aba', 'bab'] })
 		expect(performance.now() - start).toBeLessThan(1000)
 		expect(clean.message).not.toMatch(/[ab]{2}/)
+	})
+})
+
+describe('JSON-escaped secrets', () => {
+	const secret = 'p"a\\s/s\tw%2Fd'
+
+	test('redacts a secret echoed JSON-escaped in an OAuth error field', () => {
+		const escaped = JSON.stringify(secret).slice(1, -1)
+		const clean = TokenRequestError.fromOAuthError(
+			'Token error',
+			{ error: 'invalid_client', error_description: `bad ${escaped} x` },
+			[secret]
+		)
+		expect(clean.message).not.toContain(escaped)
+		expect(clean.errorDescription).toBe('bad *** x')
+		expect(containsSecret(`x${escaped}x`, [secret])).toBe(true)
+	})
+
+	test('redacts repeated JSON escaping and escaped slashes', () => {
+		let text = secret
+		for (let depth = 1; depth <= 3; depth++) {
+			text = JSON.stringify(text).slice(1, -1)
+			const message = `{"msg":"${text}","msg2":"${text.replace(/\//g, '\\/')}"}`
+			const clean = new TokenRequestError(message, { redact: [secret] })
+			expect(clean.message).toBe('{"msg":"***","msg2":"***"}')
+		}
+	})
+
+	test('redacts a slash-escaped value that is JSON-escaped again', () => {
+		const esc = (t: string) => JSON.stringify(t).slice(1, -1)
+		const slash = (t: string) => t.replace(/\//g, '\\/')
+		const variants = [
+			esc(slash(esc(secret))),
+			slash(esc(slash(esc(secret)))),
+			esc(esc(slash(esc(secret)))),
+			esc(slash(esc(slash(esc(secret))))),
+		]
+		for (const text of variants) {
+			const clean = new TokenRequestError(`x ${text} y`, { redact: [secret] })
+			expect(clean.message).toBe('x *** y')
+			expect(containsSecret(text, [secret])).toBe(true)
+		}
+	})
+
+	test('redacts a JSON-escaped URL-encoded secret in a response body', () => {
+		const escaped = JSON.stringify(
+			JSON.stringify({ q: `client_secret=${encodeURIComponent(secret)}` })
+		)
+		const clean = TokenRequestError.from(
+			{
+				response: {
+					statusCode: 401,
+					body: JSON.stringify({
+						error: 'invalid',
+						error_description: escaped,
+					}),
+				},
+			},
+			'ctx',
+			[secret]
+		)
+		expect(clean.errorDescription).not.toContain('w%2')
+		expect(containsSecret(clean.errorDescription ?? '', [secret])).toBe(false)
+	})
+
+	test('stays linear-time and non-throwing on adversarial escaped input', () => {
+		const text = '\\'.repeat(100_000) + '"'.repeat(100_000)
+		const start = performance.now()
+		expect(
+			() => new TokenRequestError(text, { redact: ['"\\"\\', secret] })
+		).not.toThrow()
+		expect(performance.now() - start).toBeLessThan(2000)
+	})
+})
+
+describe('overlapping secrets (property-style)', () => {
+	// Small deterministic PRNG so failures are reproducible.
+	function rng(seed: number) {
+		return () => {
+			seed = (seed * 1103515245 + 12345) & 0x7fffffff
+			return seed / 0x80000000
+		}
+	}
+	const alphabet = ['a', 'b', 'c', '%', '"', '\\', '/']
+
+	/** Reference: mark every char covered by any occurrence of any form. */
+	function reference(text: string, forms: string[]) {
+		const covered = new Array<boolean>(text.length).fill(false)
+		for (const f of forms) {
+			for (let i = text.indexOf(f); i !== -1; i = text.indexOf(f, i + 1)) {
+				for (let j = i; j < i + f.length; j++) covered[j] = true
+			}
+		}
+		let out = ''
+		for (let i = 0; i < text.length; i++) {
+			if (!covered[i]) out += text[i]
+			else if (i === 0 || !covered[i - 1]) out += '***'
+		}
+		return out
+	}
+
+	test('redacts exactly the union of every occurrence of every form', () => {
+		const rand = rng(931)
+		const pick = (n: number) =>
+			Array.from(
+				{ length: n },
+				() => alphabet[Math.floor(rand() * alphabet.length)]
+			).join('')
+		for (let iter = 0; iter < 2000; iter++) {
+			const secrets = Array.from({ length: 1 + Math.floor(rand() * 3) }, () =>
+				pick(2 + Math.floor(rand() * 3))
+			)
+			// Build text from pieces of secrets in various forms plus noise, so
+			// raw/encoded/escaped forms overlap and abut.
+			let text = ''
+			for (let k = 0; k < 6; k++) {
+				const s = secrets[Math.floor(rand() * secrets.length)]
+				const r = rand()
+				const piece =
+					r < 0.3
+						? s
+						: r < 0.5
+							? encodeURIComponent(s)
+							: r < 0.7
+								? JSON.stringify(s).slice(1, -1)
+								: pick(1 + Math.floor(rand() * 3))
+				text += rand() < 0.3 ? piece.slice(1) : piece
+			}
+			// Exact-case forms only, since the generated text never changes
+			// the case of percent escapes.
+			const clean = new TokenRequestError(text, { redact: secrets }).message
+			const expected = reference(text, secretForms(secrets))
+			expect(clean, JSON.stringify({ text, secrets })).toBe(expected)
+			for (const f of secretForms(secrets)) {
+				if (!f.includes('*')) expect(clean).not.toContain(f)
+			}
+		}
 	})
 })
