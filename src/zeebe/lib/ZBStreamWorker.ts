@@ -1688,12 +1688,15 @@ You should call only one job action method in the worker handler. This is a bug 
 				): _conf is JobFailureConfiguration => typeof _conf === 'object'
 				const errorMessage = isFailureConfig(conf) ? conf.errorMessage : conf
 				const retryBackOff = isFailureConfig(conf) ? conf.retryBackOff ?? 0 : 0
-				const _retries = isFailureConfig(conf) ? conf.retries ?? 0 : retries
+				// When retries is not specified, failJob decrements the current count by one
+				const _retries = isFailureConfig(conf) ? conf.retries : retries
+				const variables = isFailureConfig(conf) ? conf.variables : undefined
 				return this.failJob({
 					job,
 					errorMessage,
 					retries: _retries,
 					retryBackOff,
+					variables,
 				})
 			}
 
@@ -1738,11 +1741,13 @@ You should call only one job action method in the worker handler. This is a bug 
 		errorMessage,
 		retries,
 		retryBackOff,
+		variables,
 	}: {
 		job: Job
 		errorMessage: string
 		retries?: number
 		retryBackOff?: number
+		variables?: JSONDoc
 	}) {
 		return this.zbClient
 			.failJob({
@@ -1750,6 +1755,7 @@ You should call only one job action method in the worker handler. This is a bug 
 				jobKey: job.key,
 				retries: retries ?? job.retries - 1,
 				retryBackOff: retryBackOff ?? 0,
+				variables: variables ?? {},
 			})
 			.then(() => JOB_ACTION_ACKNOWLEDGEMENT)
 			.finally(() => {

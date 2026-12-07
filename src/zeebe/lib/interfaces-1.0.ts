@@ -3,6 +3,8 @@ import { Chalk } from 'chalk'
 import { LosslessNumber } from 'lossless-json'
 import { MaybeTimeDuration } from 'typed-duration'
 
+import type { components } from '../../dto/schema'
+
 import { GrpcClient } from './GrpcClient'
 import {
 	ActivateInstruction,
@@ -199,6 +201,24 @@ export interface JobCompletionInterface<WorkerOutputVariables> {
 	error: ErrorJobOutcome
 }
 
+/**
+ * The result of a completed job, as determined by the worker. Derived from the REST API spec
+ * (`JobResultUserTask` | `JobResultAdHocSubProcess`). Used by job listeners and ad-hoc sub-process jobs.
+ */
+export type JobResult =
+	| NonNullable<components['schemas']['JobResultUserTask']>
+	| NonNullable<components['schemas']['JobResultAdHocSubProcess']>
+
+/**
+ * Options for completing a job over REST, derived from the REST API spec `JobCompletionRequest`.
+ */
+export type JobCompletionOptions = Omit<
+	components['schemas']['JobCompletionRequest'],
+	'variables' | 'result'
+> & {
+	result?: JobResult
+}
+
 export interface JobCompletionInterfaceRest<WorkerOutputVariables> {
 	/**
 	 * Cancel the workflow.
@@ -209,14 +229,16 @@ export interface JobCompletionInterfaceRest<WorkerOutputVariables> {
 	 * with the process variables on the broker.
 	 */
 	complete: (
-		updatedVariables?: WorkerOutputVariables
+		updatedVariables?: WorkerOutputVariables,
+		/** Optional: other fields of the completion request, such as the job `result` (job listeners, ad-hoc sub-processes) */
+		options?: JobCompletionOptions
 	) => Promise<JOB_ACTION_ACKNOWLEDGEMENT>
 	/**
 	 * Fail the job with an informative message as to the cause. Optionally, pass in a
 	 * value remaining retries. If no value is passed for retries then the current retry
 	 * count is decremented. Pass in `0`for retries to raise an incident in Operate. Optionally,
 	 * specify a retry backoff period in milliseconds. Default is 0ms (immediate retry) if not
-	 * specified.
+	 * specified. Optionally, pass `variables` to set at the local scope of the job's task.
 	 */
 	fail: (
 		failureConfiguration: JobFailureConfiguration

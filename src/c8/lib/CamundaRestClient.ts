@@ -37,6 +37,7 @@ import {
 	FailJobRequest,
 	IProcessVariables,
 	JOB_ACTION_ACKNOWLEDGEMENT,
+	JobCompletionOptions,
 	JobFailureConfiguration,
 	JSONDoc,
 	PublishMessageRequest,
@@ -914,10 +915,12 @@ export class CamundaRestClient {
 	 *
 	 * @since 8.6.0
 	 */
-	public async completeJob(completeJobRequest: CompleteJobRequest) {
-		const { jobKey } = completeJobRequest
+	public async completeJob(
+		completeJobRequest: CompleteJobRequest & JobCompletionOptions
+	) {
+		// Send every field of the request except the path parameter
+		const { jobKey, ...req } = completeJobRequest
 		const headers = await this.getHeaders()
-		const req = { variables: completeJobRequest.variables }
 		return this.rest.then((rest) =>
 			rest
 				.post(`jobs/${jobKey}/completion`, {
@@ -1824,8 +1827,12 @@ const streams: ReadStream[] = uploadedFiles.map((file) => {
 				})
 				return JOB_ACTION_ACKNOWLEDGEMENT
 			},
-			complete: (variables: IProcessVariables = {}) =>
+			complete: (
+				variables: IProcessVariables = {},
+				options?: JobCompletionOptions
+			) =>
 				this.completeJob({
+					...options,
 					jobKey: job.jobKey,
 					variables,
 				}),
@@ -1836,11 +1843,10 @@ const streams: ReadStream[] = uploadedFiles.map((file) => {
 				}),
 			fail: (failJobRequest: JobFailureConfiguration) =>
 				this.failJob({
+					...failJobRequest,
 					jobKey: job.jobKey,
-					errorMessage: failJobRequest.errorMessage,
 					retries: failJobRequest.retries ?? job.retries - 1,
 					retryBackOff: failJobRequest.retryBackOff ?? 0,
-					variables: failJobRequest.variables,
 				}),
 			/* This has an effect in a Job Worker, decrementing the currently active job count */
 			forward: () => JOB_ACTION_ACKNOWLEDGEMENT,
