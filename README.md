@@ -19,22 +19,22 @@ This SDK provides API clients for various versions of Camunda 8. If you are doin
 
 This SDK includes that client, but relying on this SDK package pulls in other API clients, which - if you are not using them - exposes you to several factors:
 
-* Increased dependency size for dependencies that are irrelevant to your application
-* Node.js only. The other package runs in the browser.
+- Increased dependency size for dependencies that are irrelevant to your application
+- Node.js only. The other package runs in the browser.
 
 How to choose?
 
 Use the `@camunda8/sdk` package if:
 
-* You need the gRPC API to do Job Streaming.
-* Your server target is 8.7 or earlier.
-* You are progressively migrating an existing application to use the 8.8 Orchestration Cluster API.
+- You need the gRPC API to do Job Streaming.
+- Your server target is 8.7 or earlier.
+- You are progressively migrating an existing application to use the 8.8 Orchestration Cluster API.
 
 Use the `@camunda8/orchestration-cluster-api` package directly if:
 
-* You are developing a green-field application.
-* Your server target is 8.8 or later.
-* You do not need to use the gRPC API.
+- You are developing a green-field application.
+- Your server target is 8.8 or later.
+- You do not need to use the gRPC API.
 
 ## Which API should I use?
 
@@ -103,16 +103,17 @@ Any configuration passed in to the `Camunda8` constructor is merged over any con
 
 From Camunda 8.8 onwards the unified Orchestration Cluster API is the preferred interface. This SDK exposes it via two factory methods to enable smooth, incremental migration:
 
-| Factory | Purpose | ID / Key Types | Recommended Use |
-| ------- | ------- | -------------- | --------------- |
-| `getOrchestrationClusterApiClient()` | Strict (strongly typed) client | Branded TypeScript types (e.g. `ProcessInstanceKey`, `ProcessDefinitionId`) | Greenfield projects or code already prepared for branded types |
-| `getOrchestrationClusterApiClientLoose()` | Loose client | Plain `string` | Progressive adoption in existing code expecting raw string IDs |
+| Factory                                   | Purpose                        | ID / Key Types                                                              | Recommended Use                                                |
+| ----------------------------------------- | ------------------------------ | --------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `getOrchestrationClusterApiClient()`      | Strict (strongly typed) client | Branded TypeScript types (e.g. `ProcessInstanceKey`, `ProcessDefinitionId`) | Greenfield projects or code already prepared for branded types |
+| `getOrchestrationClusterApiClientLoose()` | Loose client                   | Plain `string`                                                              | Progressive adoption in existing code expecting raw string IDs |
 
 ### Why two clients?
 
 Branded (nominal) types significantly reduce accidental mixing of unrelated IDs (for example passing a decision definition id where a process instance key is expected). However, adopting them in an existing codebase can require refactors across many modules. The loose client lets you start calling the new endpoints immediately without touching those modules. You can then migrate incrementally to the strict client as you update code.
 
 ### Migration Path
+
 1. Introduce the loose client alongside existing v1 component clients: `const ocaLoose = c8.getOrchestrationClusterApiClientLoose()`.
 2. Replace calls to older clients (Operate / Tasklist / Optimize for read operations, Zeebe REST for workflow interactions) with equivalent Orchestration API calls using the loose client.
 3. When convenient, switch a module to the strict client: change imports to use `getOrchestrationClusterApiClient()` and address TypeScript compile errors by adopting the branded ID types (usually by propagating the type instead of `string`).
@@ -139,6 +140,7 @@ It is preserved (not duplicated). Trailing slashes are stripped before normaliza
 ### Choosing Between Clients
 
 Use the strict client for new code, libraries, or examples where type safety improves clarity. Use the loose client when:
+
 - You need a rapid drop-in replacement without changing existing function signatures.
 - You are migrating many modules gradually.
 - You want to defer adoption of branded ID types until later.
@@ -154,16 +156,16 @@ const c8 = new Camunda8()
 // Strict client (preferred once migrated)
 const oca = c8.getOrchestrationClusterApiClient()
 const proc = await oca.createProcessInstance({
-  processDefinitionId: ProcessDefinitionId.assumeExists('order-process'),
-  variables: { orderId: 'A123' },
+	processDefinitionId: ProcessDefinitionId.assumeExists('order-process'),
+	variables: { orderId: 'A123' },
 })
 // proc.processInstanceKey is a branded type (not a plain string)
 
 // Loose client (progressive adoption)
 const ocaLoose = c8.getOrchestrationClusterApiClientLoose()
 const procLoose = await ocaLoose.createProcessInstance({
-  processDefinitionId: 'order-process',
-  variables: { orderId: 'B456' },
+	processDefinitionId: 'order-process',
+	variables: { orderId: 'B456' },
 })
 // procLoose.processInstanceKey is a plain string
 ```
@@ -183,7 +185,9 @@ import { OrchestrationLifters } from '@camunda8/sdk'
 const rawProcessInstanceKey = '2251799813685249'
 
 // Lift it to the branded type (runtime value is still a string, but type safety now applies):
-const processInstanceKey = OrchestrationLifters.ProcessInstanceKey.assumeExists(rawProcessInstanceKey)
+const processInstanceKey = OrchestrationLifters.ProcessInstanceKey.assumeExists(
+	rawProcessInstanceKey
+)
 
 // Use with strict client
 const c8 = new Camunda8()
@@ -194,6 +198,7 @@ await oca.cancelProcessInstance({ processInstanceKey })
 Common helper: `assumeExists(value: string)` turns a known-valid legacy identifier into its branded equivalent. Use this when you are certain the ID refers to an existing entity (the lifter does not perform a network validation; it is purely nominal typing).
 
 Suggested incremental approach:
+
 1. Start by replacing output values first (e.g. responses from `createProcessInstance`) where the strict client already returns branded types.
 2. Introduce lifters at the boundaries where you still receive legacy strings (configuration, environment, persistence layer, legacy SDK modules).
 3. Remove lifters once those boundaries natively produce branded types.
@@ -258,7 +263,7 @@ Here is an example of specifying a different cache directory via the constructor
 import { Camunda8 } from '@camunda8/sdk'
 
 const c8 = new Camunda8({
-  CAMUNDA_TOKEN_CACHE_DIR: '/tmp/cache',
+	CAMUNDA_TOKEN_CACHE_DIR: '/tmp/cache',
 })
 ```
 
@@ -321,14 +326,14 @@ You can add arbitrary headers to all requests by implementing `IOAuthProvider`:
 import { Camunda8, Auth } from '@camunda8/sdk'
 
 class MyCustomAuthProvider implements Auth.IOAuthProvider {
-  async getToken(audience: string) {
-    // here we give a static example, but this class may read configuration,
-    // exchange credentials with an endpoint, manage token lifecycles, and so forth...
-    // Return an object which will be merged with the headers on the request
-  return {
-    'x-custom-auth-header': 'someCustomValue',
-    }
-  }
+	async getToken(audience: string) {
+		// here we give a static example, but this class may read configuration,
+		// exchange credentials with an endpoint, manage token lifecycles, and so forth...
+		// Return an object which will be merged with the headers on the request
+		return {
+			'x-custom-auth-header': 'someCustomValue',
+		}
+	}
 }
 
 const customAuthProvider = new MyCustomAuthProvider()
@@ -355,9 +360,9 @@ Clearing a tarpit:
 ```typescript
 import { Auth } from '@camunda8/sdk'
 Auth.OAuthProvider.clear401Tarpit({
-  clientId: 'myClientId',
-  clientSecret: 'currentSecret',
-  audienceType: 'ZEEBE',
+	clientId: 'myClientId',
+	clientSecret: 'currentSecret',
+	audienceType: 'ZEEBE',
 })
 ```
 
@@ -440,19 +445,19 @@ Here is an example of doing this via the constructor, rather than via the enviro
 import { Camunda8 } from '@camunda8/sdk'
 
 const c8 = new Camunda8({
-  ZEEBE_GRPC_ADDRESS: 'grpc://localhost:26500',
-  ZEEBE_REST_ADDRESS: 'http://localhost:8080',
-  ZEEBE_CLIENT_ID: 'zeebe',
-  ZEEBE_CLIENT_SECRET: 'zecret',
-  CAMUNDA_OAUTH_STRATEGY: 'OAUTH',
-  CAMUNDA_OAUTH_URL:
-    'http://localhost:18080/auth/realms/camunda-platform/protocol/openid-connect/token',
-  CAMUNDA_TASKLIST_BASE_URL: 'http://localhost:8082',
-  CAMUNDA_OPERATE_BASE_URL: 'http://localhost:8081',
-  CAMUNDA_OPTIMIZE_BASE_URL: 'http://localhost:8083',
-  CAMUNDA_MODELER_BASE_URL: 'http://localhost:8070/api',
-  CAMUNDA_TENANT_ID: '', // We can override values in the env by passing an empty string value
-  CAMUNDA_SECURE_CONNECTION: false,
+	ZEEBE_GRPC_ADDRESS: 'grpc://localhost:26500',
+	ZEEBE_REST_ADDRESS: 'http://localhost:8080',
+	ZEEBE_CLIENT_ID: 'zeebe',
+	ZEEBE_CLIENT_SECRET: 'zecret',
+	CAMUNDA_OAUTH_STRATEGY: 'OAUTH',
+	CAMUNDA_OAUTH_URL:
+		'http://localhost:18080/auth/realms/camunda-platform/protocol/openid-connect/token',
+	CAMUNDA_TASKLIST_BASE_URL: 'http://localhost:8082',
+	CAMUNDA_OPERATE_BASE_URL: 'http://localhost:8081',
+	CAMUNDA_OPTIMIZE_BASE_URL: 'http://localhost:8083',
+	CAMUNDA_MODELER_BASE_URL: 'http://localhost:8070/api',
+	CAMUNDA_TENANT_ID: '', // We can override values in the env by passing an empty string value
+	CAMUNDA_SECURE_CONNECTION: false,
 })
 ```
 
@@ -499,7 +504,7 @@ const logger = pino({ level }) // Logging level controlled via the logging libra
 
 logger.info('Pino logger created')
 const c8 = new Camunda8({
-  logger,
+	logger,
 })
 c8.log.info('Using pino logger')
 ```
@@ -518,16 +523,16 @@ import { Camunda8, PollingOperation } from '@camunda8/sdk'
 const c8 = new Camunda8()
 
 const elementInstances = await PollingOperation({
-  operation: () =>
-  c8.searchElementInstances({
-    sort: [{ field: 'processInstanceKey' }],
-    filter: {
-      processInstanceKey: processInstance.processInstanceKey,
-      type: 'SERVICE_TASK',
-    },
-  }),
-  interval: 500,
-  timeout: 10000,
+	operation: () =>
+		c8.searchElementInstances({
+			sort: [{ field: 'processInstanceKey' }],
+			filter: {
+				processInstanceKey: processInstance.processInstanceKey,
+				type: 'SERVICE_TASK',
+			},
+		}),
+	interval: 500,
+	timeout: 10000,
 })
 ```
 
@@ -542,12 +547,13 @@ const c8 = new Camunda8()
 const c = c8.getOperateApiClient()
 
 const process = await PollingOperation({
-  operation: () => c.getProcessInstance(p.processInstanceKey),
-  predicate: (res) => res.key === p.processInstanceKey,
-  interval: 500,
-  timeout: 15000,
+	operation: () => c.getProcessInstance(p.processInstanceKey),
+	predicate: (res) => res.key === p.processInstanceKey,
+	interval: 500,
+	timeout: 15000,
 })
 ```
+
 ## Subscribing to queries
 
 You can subscribe to queries using a `QuerySubscription`. This is an event emitter that emits a `data` event when new data is available. You pass a predicate function that takes a `previous` and `current` query result set. In this predicate function you can examine the two states to see whether or not to emit a data event, and also perform data-processing — for example, removing items that were emitted in the last update.
@@ -562,38 +568,38 @@ import { Camunda8, QuerySubscription } from '@camunda8/sdk'
 const c8 = new Camunda8()
 
 const query = () =>
- c8.searchProcessInstances({
-  filter: {
-    processDefinitionKey: key,
-    state: 'ACTIVE',
-  },
-  sort: [{ field: 'startDate', order: 'ASC' }],
-})
+	c8.searchProcessInstances({
+		filter: {
+			processDefinitionKey: key,
+			state: 'ACTIVE',
+		},
+		sort: [{ field: 'startDate', order: 'ASC' }],
+	})
 
 const subscription = QuerySubscription({
-  query,
-  predicate: (previous, current) => {
-    // This is the default predicate, provided here as an example
-	const previousItems = (previous?.items ?? []) as Array<unknown>
-	const currentItems = current.items.filter(
-		(item) =>
-			!previousItems.some((prevItem) => isDeepStrictEqual(prevItem, item))
-	)
-	if (currentItems.length > 0) {
-		return {
-			...current,
-			items: currentItems,
-			page: { ...current.page, totalItems: currentItems.length },
+	query,
+	predicate: (previous, current) => {
+		// This is the default predicate, provided here as an example
+		const previousItems = (previous?.items ?? []) as Array<unknown>
+		const currentItems = current.items.filter(
+			(item) =>
+				!previousItems.some((prevItem) => isDeepStrictEqual(prevItem, item))
+		)
+		if (currentItems.length > 0) {
+			return {
+				...current,
+				items: currentItems,
+				page: { ...current.page, totalItems: currentItems.length },
+			}
 		}
-	}
-	return false // No new items, do not emit
-  },
-  interval: 5000,
-  trackingWindow: 5, // Remember emitted items from last 5 poll cycles (default)
+		return false // No new items, do not emit
+	},
+	interval: 5000,
+	trackingWindow: 5, // Remember emitted items from last 5 poll cycles (default)
 })
 
-subscription.on('data', data => {
-    // new process instances
+subscription.on('data', (data) => {
+	// new process instances
 })
 //...
 subscription.cancel() // close subscription and free resources
@@ -601,14 +607,15 @@ subscription.cancel() // close subscription and free resources
 ```
 
 **Note**:
+
 - `QuerySubscription` uses a rolling window approach to prevent memory leaks when tracking emitted items. By default, it remembers items from the last 5 poll cycles to prevent duplicates. You can adjust this with the `trackingWindow` parameter:
 
 ```typescript
 const subscription = QuerySubscription({
-  query,
-  predicate: myCustomPredicate,
-  interval: 5000,
-  trackingWindow: 10, // Remember items from the last 10 polling cycles
+	query,
+	predicate: myCustomPredicate,
+	interval: 5000,
+	trackingWindow: 10, // Remember items from the last 10 polling cycles
 })
 ```
 
@@ -626,20 +633,20 @@ The SDK uses the [`debug`](https://github.com/debug-js/debug) library to help yo
 
 To enable debugging output, set a value for the `DEBUG` environment variable. The value is a comma-separated list of debugging namespaces. The SDK has the following namespaces:
 
-| Value                       | Component                                 |
-| --------------------------- | ----------------------------------------- |
-| `camunda:adminconsole`      | Administration API                        |
-| `camunda:modeler`           | Modeler API                               |
-| `camunda:operate`           | Operate API                               |
-| `camunda:optimize`          | Optimize API                              |
-| `camunda:tasklist`          | Tasklist API                              |
-| `camunda:oauth`             | OAuth Token Exchange                      |
-| `camunda:querySubscription` | QuerySubscription debugging               |
-| `camunda:grpc`              | Zeebe gRPC channel                        |
-| `camunda:worker`            | Zeebe Worker                              |
-| `camunda:worker:verbose`    | Zeebe Worker (additional detail)          |
-| `camunda:zeebeclient`       | Zeebe Client                              |
-| `camunda:orchestration-rest`              | Camunda Orchestration Cluster API Client  |
+| Value                        | Component                                |
+| ---------------------------- | ---------------------------------------- |
+| `camunda:adminconsole`       | Administration API                       |
+| `camunda:modeler`            | Modeler API                              |
+| `camunda:operate`            | Operate API                              |
+| `camunda:optimize`           | Optimize API                             |
+| `camunda:tasklist`           | Tasklist API                             |
+| `camunda:oauth`              | OAuth Token Exchange                     |
+| `camunda:querySubscription`  | QuerySubscription debugging              |
+| `camunda:grpc`               | Zeebe gRPC channel                       |
+| `camunda:worker`             | Zeebe Worker                             |
+| `camunda:worker:verbose`     | Zeebe Worker (additional detail)         |
+| `camunda:zeebeclient`        | Zeebe Client                             |
+| `camunda:orchestration-rest` | Camunda Orchestration Cluster API Client |
 
 Here is an example of turning on debugging for the OAuth and Operate components:
 
@@ -759,7 +766,7 @@ Observe and configure this with:
 
 A job stream is one long-lived gRPC call, pinned to the gateway it first reached. Two safeguards, on by default and matching the Camunda Java client (`JobWorkerBuilderImpl`), keep a long-running fleet healthy:
 
-- **Max stream lifetime — `streamTimeout`, default 8 hours.** When a stream reaches its maximum lifetime it is recycled: the worker opens a replacement stream *first* and only then cancels the old one, so no job is dropped in the gap, jobs already received keep running, and one backfill poll then picks up any job created in the brief window before the gateway registered the replacement stream. Without a maximum lifetime, streams never move after a gateway scale-out or restart: new gateways get no streams and the survivors stay overloaded until the worker processes restart. Recycling spreads the streams back across the gateways. A stream whose lifetime expires while it is paused by backpressure (the job buffer is full) is recycled as soon as reading resumes, so activated jobs still unread in its transport buffer are not discarded.
+- **Max stream lifetime — `streamTimeout`, default 8 hours.** When a stream reaches its maximum lifetime it is recycled: the worker opens a replacement stream _first_ and only then cancels the old one, so no job is dropped in the gap, jobs already received keep running, and one backfill poll then picks up any job created in the brief window before the gateway registered the replacement stream. Without a maximum lifetime, streams never move after a gateway scale-out or restart: new gateways get no streams and the survivors stay overloaded until the worker processes restart. Recycling spreads the streams back across the gateways. A stream whose lifetime expires while it is paused by backpressure (the job buffer is full) is recycled as soon as reading resumes, so activated jobs still unread in its transport buffer are not discarded.
 - **Inactivity watchdog — `streamInactivityTimeout`, default 10 minutes.** If no job arrives on the stream for this long, the stream is cancelled and recreated. The timer resets on every received job. This catches silent stalls where the transport is healthy (HTTP/2 keepalive passes) but the stream no longer delivers jobs — for example, a proxy keeping the socket warm after the broker-side handler stopped pushing. The watchdog must be less than `streamTimeout`; if it is not, it is clamped to 90% of `streamTimeout` and a warning is logged.
 
 Both deadlines are **jittered** — an improvement on the Java client, which uses fixed values. A fleet started together (for example after a fleet-wide redeploy) with fixed values recycles every stream in the same second, every 8 hours, indefinitely. Here each stream's deadline is a uniform random value in `[0.9 ×, 1.0 ×]` of the configured value, so recycling is spread across the window.
@@ -806,9 +813,39 @@ The callbacks may be `async`. Exceptions thrown by these callbacks, and rejectio
 - **`done`** — a promise that resolves (it never rejects) with the closed `reason` when the handle reaches `closed`.
 
 ```typescript
-const handle = await client.streamJobs({ /* ... */ })
+const handle = await client.streamJobs({
+	/* ... */
+})
 console.log(handle.state.status) // 'open'
 handle.done.then((reason) => console.log('Job stream closed:', reason.kind))
+```
+
+### Job outcomes: complete, fail, error
+
+Every job handler must return one of the job actions. All of them can carry variables:
+
+```typescript
+// Fail: retries defaults to the current retry count minus one; retryBackOff defaults to 0 ms.
+// `variables` are set at the local scope of the job's task.
+return job.fail({
+	errorMessage: 'Payment API timed out',
+	retries: 3,
+	retryBackOff: 30_000,
+	variables: { lastAttempt: new Date().toISOString() },
+})
+
+// BPMN error, with variables for the error catch event's scope
+return job.error({
+	errorCode: 'PAYMENT_DECLINED',
+	errorMessage: 'Card declined',
+	variables: { reason: 'insufficient funds' },
+})
+
+// Complete. With the REST job worker you can also pass the job `result` (job listeners, ad-hoc sub-processes)
+return job.complete(
+	{ approved: false },
+	{ result: { type: 'userTask', denied: true, deniedReason: 'Not approved' } }
+)
 ```
 
 You can optionally pass a `jitter` parameter (in milliseconds) to delay the start by a random period up to that value. This is useful when starting multiple stream workers simultaneously, to avoid saturating the gateway at application startup.
