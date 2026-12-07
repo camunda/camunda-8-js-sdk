@@ -1,3 +1,10 @@
+# [8.9.0-alpha.33](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.32...v8.9.0-alpha.33) (2026-12-07)
+
+
+### Bug Fixes
+
+* **zeebe:** forward every job request field from job.fail/error/complete ([#936](https://github.com/camunda/camunda-8-js-sdk/issues/936)) ([b953815](https://github.com/camunda/camunda-8-js-sdk/commit/b9538151350939f3b2dc9b82ebe29dc85e60c8f5)), closes [#935](https://github.com/camunda/camunda-8-js-sdk/issues/935)
+
 # [8.9.0-alpha.32](https://github.com/camunda/camunda-8-js-sdk/compare/v8.9.0-alpha.31...v8.9.0-alpha.32) (2026-12-01)
 
 
