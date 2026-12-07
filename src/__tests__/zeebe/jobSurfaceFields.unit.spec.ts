@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import { Duration } from 'typed-duration'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CamundaRestClient } from '../../c8/lib/CamundaRestClient'
 import type { components } from '../../dto/schema'
@@ -61,13 +61,22 @@ const grpcJob = {
 	customHeaders: {},
 }
 
-const makeGrpcWorker = (zbClient: Record<string, unknown>) =>
-	new ZBWorker<never, never, never>({
+// Polling workers start a referenced pollInterval timer in their constructor;
+// track them so teardown can close() them and clear it.
+const openWorkers: Array<ZBWorker<never, never, never>> = []
+
+afterEach(async () => {
+	await Promise.all(openWorkers.splice(0).map((w) => w.close()))
+})
+
+const makeGrpcWorker = (zbClient: Record<string, unknown>) => {
+	const worker = new ZBWorker<never, never, never>({
 		grpcClient: {
 			on: vi.fn(),
 			topologySync: vi.fn(async () => undefined),
 			activateJobsStream: vi.fn(),
-			close: vi.fn(),
+			close: vi.fn(async () => undefined),
+			removeAllListeners: vi.fn(),
 		} as unknown as ZB.ZBGrpc,
 		id: 'unit-test-worker',
 		taskType: 'unit-test-task',
@@ -86,6 +95,9 @@ const makeGrpcWorker = (zbClient: Record<string, unknown>) =>
 		taskHandler: vi.fn() as ZB.ZBWorkerTaskHandler<never, never, never>,
 		tenantIds: undefined,
 	})
+	openWorkers.push(worker)
+	return worker
+}
 
 const makeStreamWorker = (zbClient: Record<string, unknown>) =>
 	new ZBStreamWorker({
